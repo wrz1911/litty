@@ -69,8 +69,10 @@ struct LapOps {
     std::function<void(const PendingAuthorization &)> authorization_requested;
     std::function<void(std::uint64_t request_id, bool allowed)>
         authorization_decided;
-    // Human-readable bottom-bar agent status (empty when LAP is off).
-    std::function<void(std::string_view)> agent_status;
+    // Human-readable bottom-bar agent status and whether the bar should be
+    // shown (hidden normally; shown while the agent is operating, presenting
+    // or waiting for the user's input).
+    std::function<void(std::string_view status, bool show_bar)> agent_status;
 };
 
 // The shared World of litty: LAP (agent) and AT-SPI (accessibility) observe
@@ -108,6 +110,9 @@ public:
     // was decided; INVALID_STATE when none is pending.
     [[nodiscard]] libliui_result decide_authorization(bool allow);
     [[nodiscard]] bool has_pending_authorization() const noexcept;
+    // True while the World tick should run at the fast (16 ms) cadence: an
+    // agent is connected, operating, or waiting for authorization.
+    [[nodiscard]] bool needs_fast_tick() const noexcept;
 
     [[nodiscard]] const std::string &last_error() const noexcept;
 

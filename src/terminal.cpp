@@ -102,6 +102,14 @@ Terminal::Terminal(std::uint16_t cols, std::uint16_t rows, const Theme &theme)
     const bool blink = false;
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK,
                          &blink);
+    // libghostty-vt defaults to a 10,000-byte scrollback budget (~550 rows
+    // after page rounding), which is far too small for a real terminal. Use
+    // Ghostty's 10 MiB default; history stays in whole pages within this
+    // byte budget.
+    std::size_t scrollback_bytes = 10u * 1024u * 1024u;
+    ghostty_terminal_set(terminal_,
+                         GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES,
+                         &scrollback_bytes);
 
     GhosttyRenderState state = nullptr;
     if (ghostty_render_state_new(nullptr, &state) != GHOSTTY_SUCCESS) {

@@ -659,6 +659,23 @@ void test_mouse_and_focus_reporting() {
     CHECK(written.empty());
 }
 
+void test_scrollback_budget() {
+    const litty::Theme theme = litty::default_theme();
+    litty::Terminal terminal(40, 4, theme);
+    // Write distinct scrolling lines through the viewport.
+    for (int i = 0; i < 3000; ++i) {
+        if (i != 0) {
+            terminal.write("\r\n");
+        }
+        terminal.write("row ");
+        terminal.write(std::to_string(i));
+    }
+    const litty::TerminalStatus status = terminal.status();
+    // The library default (10,000 bytes) retains only ~550 rows; the 10 MiB
+    // budget keeps the whole 3000-line history.
+    CHECK(status.scrollback_rows >= 2900);
+}
+
 } // namespace
 
 int main() {
@@ -679,6 +696,7 @@ int main() {
     test_cursor_blink_mode();
     test_terminal_action_details();
     test_mouse_and_focus_reporting();
+    test_scrollback_budget();
     if (failures == 0) {
         std::printf("litty.terminal: all checks passed\n");
         return 0;

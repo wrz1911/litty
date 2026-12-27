@@ -29,6 +29,7 @@
 - 焦点上报：DECSET 1004 开启时窗口焦点变化向 PTY 发送 `CSI I`/`CSI O`。
 - 窗口标题跟随（OSC 0/2）、resize 重排、光标位置/形状。
 - 滚轮回滚：鼠标滚轮、Shift+PageUp/PageDown、LAP/AT-SPI `scroll` World 动作；
+  回滚历史默认 10 MiB 字节预算（超出淘汰最旧历史，页粒度下约 11,250 行）；
   `terminal.status` 报告滚动条位置/光标/活动屏幕/键盘模式。
 - 选区与复制粘贴：鼠标拖选、双击选词、三击选行；Ctrl+Shift+C 复制、
   Ctrl+Shift+V 粘贴（按终端模式做 bracketed paste 编码）；选区高亮。
@@ -40,8 +41,9 @@
   事件（可在无真实输入法时驱动测试）。
 - 窗口外观：客户端自绘（CSD）顶栏 38px——左侧标题 tab 区（预留未来多 tab）、右侧
   自绘最小化/最大化或还原/关闭按钮；顶栏拖动移动、双击最大化、窗口边缘拖动调整大小；
-  底栏 24px 在终端网格之外显示 Agent 状态（未连接/已连接/正在操作/正在演示/访问请求），
-  不影响终端滚屏。
+  底栏 24px 默认隐藏，仅在 Agent 正在操作/演示或等待用户输入（访问请求）时自动出现；
+  出现时终端网格自动缩短行数（25↔24 行）顶起内容到栏上方，不遮挡/不越界；2 秒无活动
+  后自动隐藏并恢复 25 行，不参与滚屏与选区。
 - 运行期授权审批：`--agency SOCKET` 开启 LAP 时每个连接在 `session.hello` 前由用户
   审批——底栏提示 + Enter 允许 / Esc 拒绝；同一请求在 AT-SPI 暴露 host-only
   `Agent access request` dialog（`allow`/`deny` 动作，Agent 快照不可见）；客户端断开
@@ -84,9 +86,13 @@
 - 运行期审批与窗口外观（bash 会话）：AT-SPI `allow` 批准首个连接；已授权会话注入
   Enter/Esc 分别批准/拒绝；AT-SPI `deny` 拒绝（返回 `authorization denied`）；
   待审批时底栏显示「Agent 访问请求（pid …）— Enter 允许 · Esc 拒绝」、Agent 快照不含
-  host-only 节点、窗口帧底栏有提示文字；客户端断开后提示自动清除；`terminal.run` 后
-  底栏显示「Agent 正在演示…」、输入注入显示「Agent 正在操作…」、2 秒后「Agent 已连接」；
-  自绘关闭按钮退出 litty；`--agency-auto-allow` 回归通过。
+  host-only 节点、窗口帧底栏有提示文字；客户端断开后提示自动清除；底栏自动显隐与
+  动态网格：空闲 25 行/无底栏，`terminal.run` 或按键注入时 24 行/出现
+  「Agent 正在演示…」「Agent 正在操作…」，2 秒后隐藏并恢复 25 行；自绘关闭按钮退出
+  litty；`--agency-auto-allow` 回归通过。
+- 性能基线（2026-12-28，详见 [docs/PERFORMANCE.md](docs/PERFORMANCE.md)）：
+  `terminal.status` 往返 ~17ms、按键回显 ~23ms、`seq` 50 万行 ~0.36s、回滚 ~11,250 行、
+  长输出后 RSS 84.8MB 稳定；空闲 CPU 0.2–0.5%（无客户端）、~1.3–1.7%（Agent 连接中）。
 - 外观与播报：窗口帧角点 alpha=0、内部 alpha=224（12px 圆角 + 0.88 不透明度）；
   AT-SPI 监听器收到 `hello-announce`(polite)、`Agent ran: …`(polite) 与
   `urgent`(assertive)，World seq 不变。
@@ -96,7 +102,7 @@
 ## 尚未实现
 
 圆角模糊区域、窗口阴影与装饰细化、
-Agent 独立 PTY 会话、性能验收等。
+Agent 独立 PTY 会话、更长时长的性能/GPU 资源长跑验收等。
 
 ## 构建与运行
 
@@ -127,6 +133,7 @@ python3 ../libliui/scripts/lap capture --socket /path.sock --output /tmp/litty.p
 文档：
 
 - [产品理念设计](docs/DESIGN.md)
+- [性能基线](docs/PERFORMANCE.md)
 - [竞品格局与差异化分析](docs/LANDSCAPE.md)
 - [libliui 缺口清单](docs/LIBLIUI-GAPS.md)
 

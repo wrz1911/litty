@@ -271,6 +271,7 @@ struct Lap::Impl {
     std::uint64_t pending_request_id = 0;
     std::uint32_t pending_uid = 0;
     std::uint32_t pending_pid = 0;
+    bool agent_bar_visible = false;
     std::uint32_t pending_capabilities = 0;
     std::string pending_profile;
     std::optional<bool> deferred_decision;
@@ -279,6 +280,7 @@ struct Lap::Impl {
     std::chrono::steady_clock::time_point last_agent_activity{};
     std::chrono::steady_clock::time_point last_client_poll{};
     int cached_active_clients = 0;
+    int cached_connected_clients = 0;
 
     static libliui_result LIBLIUI_CALL handle_input(void *userdata,
                                                      const char *event_json);
@@ -686,6 +688,7 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
                 {"authorization_pending", self->pending_active},
                 {"authorization_auto_allow", self->auto_allow},
                 {"agent_status", self->agent_status_text},
+                {"agent_bar_visible", self->agent_bar_visible},
                 {"keyboard_flags", status.keyboard_flags},
                 {"cursor",
                  {{"x", status.cursor_x},
@@ -878,15 +881,17 @@ void Lap::Impl::refresh_agent_status() {
         last_activity_kind != 0 &&
         now - last_agent_activity < std::chrono::seconds(2);
     if (server_enabled && host != nullptr &&
-        now - last_client_poll > std::chrono::milliseconds(250)) {
+        now - last_client_poll > std::chrono::milliseconds(100)) {
         last_client_poll = now;
         libliui_agency_client_info *clients = nullptr;
         std::uint32_t count = 0;
         int active = 0;
         int pending = 0;
+        int connected = 0;
         if (libliui_agency_host_list_clients(host, &clients, &count) ==
                 LIBLIUI_RESULT_OK &&
             clients != nullptr) {
+            connected = static_cast<int>(count);
             for (std::uint32_t i = 0; i < count; ++i) {
                 if (clients[i].state ==
                     LIBLIUI_AGENCY_CLIENT_STATE_ACTIVE) {
@@ -899,6 +904,7 @@ void Lap::Impl::refresh_agent_status() {
             libliui_agency_client_info_array_destroy(clients);
         }
         cached_active_clients = active;
+        cached_connected_clients = connected;
         if (pending_active && pending == 0 &&
             !deferred_decision.has_value()) {
             // The asking client disconnected while the prompt was open.
@@ -928,10 +934,14 @@ void Lap::Impl::refresh_agent_status() {
     } else if (server_enabled) {
         status = "Agent 未连接";
     }
-    if (status != agent_status_text) {
+    // The bar is hidden normally and auto-appears while an agent is operating
+    // or waiting for the user's input (authorization / explicit question).
+    const bool show_bar = pending_active || recent;
+    if (status != agent_status_text || show_bar != agent_bar_visible) {
         agent_status_text = status;
+        agent_bar_visible = show_bar;
         if (ops.agent_status) {
-            ops.agent_status(agent_status_text);
+            ops.agent_status(agent_status_text, agent_bar_visible);
         }
     }
 }
@@ -1357,6 +1367,15 @@ void Lap::tick() {
 
 bool Lap::has_pending_authorization() const noexcept {
     return impl_ != nullptr && impl_->pending_active;
+}
+
+bool Lap::needs_fast_tick() const noexcept {
+    if (impl_ == nullptr || impl_->host == nullptr) {
+        return false;
+    }
+    return impl_->pending_active || impl_->agent_bar_visible ||
+           impl_->deferred_decision.has_value() ||
+           impl_->cached_connected_clients > 0;
 }
 
 libliui_result Lap::decide_authorization(bool allow) {

@@ -98,6 +98,9 @@ private:
     void on_blink_timer();
     void draw_chrome(Canvas &canvas);
     [[nodiscard]] float window_corner_radius() const;
+    [[nodiscard]] bool bottom_bar_visible() const;
+    void start_fast_lap_timer();
+    static void fast_lap_stop_task(void *userdata);
     void copy_selection();
     void request_paste();
     [[nodiscard]] std::optional<std::pair<std::uint16_t, std::uint16_t>>
@@ -176,6 +179,9 @@ private:
     bool fullscreen_ = false;
     bool tiled_ = false;
     std::string agent_status_;
+    bool agent_bar_visible_ = false;
+    std::optional<EventSource> fast_lap_timer_;
+    bool fast_lap_stop_posted_ = false;
     std::optional<PendingAuthorization> pending_authorization_;
 };
 
@@ -254,7 +260,8 @@ void LittyApp::on_frame(Canvas &canvas) {
         std::max(0.0f, size->width - 2.0f * theme_.padding);
     const float usable_h =
         std::max(0.0f, size->height - theme_.top_bar_height -
-                           theme_.bottom_bar_height -
+                           (bottom_bar_visible() ? theme_.bottom_bar_height
+                                                 : 0.0f) -
                            2.0f * theme_.padding);
     const int cols = std::clamp(
         static_cast<int>(std::floor(usable_w / cell_width_)), 1, 4096);
@@ -511,8 +518,10 @@ void LittyApp::on_pointer(const PointerEvent &event) {
         }
         // The chrome bars belong to the window, not to the terminal grid;
         // wheel events there must not scroll the terminal.
-        if (event.y < theme_.top_bar_height ||
-            event.y >= window_height_ - theme_.bottom_bar_height) {
+        const float bottom_top =
+            window_height_ -
+            (bottom_bar_visible() ? theme_.bottom_bar_height : 0.0f);
+        if (event.y < theme_.top_bar_height || event.y >= bottom_top) {
             return;
         }
     }
@@ -1118,6 +1127,47 @@ float LittyApp::window_corner_radius() const {
     return theme_.corner_radius;
 }
 
+bool LittyApp::bottom_bar_visible() const {
+    return pending_authorization_.has_value() || agent_bar_visible_;
+}
+
+void LittyApp::start_fast_lap_timer() {
+    if (fast_lap_timer_ || app_ == nullptr) {
+        return;
+    }
+    auto timer = app_->add_timer(
+        std::chrono::milliseconds(16), std::chrono::milliseconds(16),
+        [this] {
+            if (!lap_) {
+                return;
+            }
+            if (lap_->needs_fast_tick()) {
+                lap_->tick();
+                return;
+            }
+            // Destroying the timer source from its own callback is unsafe;
+            // post the stop task so it runs after the callback returns.
+            if (!fast_lap_stop_posted_) {
+                fast_lap_stop_posted_ = true;
+                if (!app_->post(&LittyApp::fast_lap_stop_task, this)) {
+                    fast_lap_stop_posted_ = false;
+                }
+            }
+        });
+    if (timer) {
+        fast_lap_timer_.emplace(std::move(*timer));
+    }
+}
+
+void LittyApp::fast_lap_stop_task(void *userdata) {
+    auto *self = static_cast<LittyApp *>(userdata);
+    if (self == nullptr) {
+        return;
+    }
+    self->fast_lap_stop_posted_ = false;
+    self->fast_lap_timer_.reset();
+}
+
 void LittyApp::draw_chrome(Canvas &canvas) {
     if (window_width_ <= 0.0f || window_height_ <= 0.0f) {
         return;
@@ -1129,10 +1179,13 @@ void LittyApp::draw_chrome(Canvas &canvas) {
     (void)canvas.fill_rect_radii(
         Rect{0.0f, 0.0f, window_width_, top_height}, bar,
         std::array<float, 4>{radius, radius, 0.0f, 0.0f});
+    const bool show_bar = bottom_bar_visible();
     const float bottom_y = window_height_ - bottom_height;
-    (void)canvas.fill_rect_radii(
-        Rect{0.0f, bottom_y, window_width_, bottom_height}, bar,
-        std::array<float, 4>{0.0f, 0.0f, radius, radius});
+    if (show_bar) {
+        (void)canvas.fill_rect_radii(
+            Rect{0.0f, bottom_y, window_width_, bottom_height}, bar,
+            std::array<float, 4>{0.0f, 0.0f, radius, radius});
+    }
 
     const Color glyph = to_color(theme_.foreground, 0.88f);
     const float control = theme_.control_width;
@@ -1206,7 +1259,7 @@ void LittyApp::draw_chrome(Canvas &canvas) {
         }
     }
 
-    if (!agent_status_.empty()) {
+    if (show_bar && !agent_status_.empty()) {
         TextStyle status_style{};
         status_style.size = std::max(9.0f, theme_.font_size - 2.5f);
         status_style.line_height = std::max(12.0f, theme_.line_height - 5.0f);
@@ -1325,8 +1378,9 @@ int LittyApp::run(const Options &options) {
             (void)window_->request_frame();
         }
     };
-    ops.agent_status = [this](std::string_view status) {
+    ops.agent_status = [this](std::string_view status, bool show_bar) {
         agent_status_.assign(status);
+        agent_bar_visible_ = show_bar;
         if (window_) {
             (void)window_->request_frame();
         }
@@ -1337,10 +1391,14 @@ int LittyApp::run(const Options &options) {
         return 1;
     }
     auto tick = app_->add_timer(
-        std::chrono::milliseconds(16), std::chrono::milliseconds(16),
+        std::chrono::milliseconds(64), std::chrono::milliseconds(64),
         [this] {
-            if (lap_) {
-                lap_->tick();
+            if (!lap_ || fast_lap_timer_) {
+                return;
+            }
+            lap_->tick();
+            if (lap_->needs_fast_tick()) {
+                start_fast_lap_timer();
             }
         });
     if (!tick) {
