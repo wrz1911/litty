@@ -1,4 +1,4 @@
-# littyy
+# litty
 
 一个基于 [libliui](https://github.com/wrz1911/libliui) 的 Vulkan 原生终端：
 默认零配置、打开就好看，架构级原生支持无障碍（AT-SPI）与 LAP（Agent 操作）。

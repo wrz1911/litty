@@ -1,4 +1,4 @@
-# libliui 缺口清单（littyy 终端视角）
+# libliui 缺口清单（litty 终端视角）
 
 状态：**详细缺口清单** · 2026-12-27
 依据：对 libliui 当前工作树与本机环境（Arch / KDE Plasma / KWin 6.8.4 /
