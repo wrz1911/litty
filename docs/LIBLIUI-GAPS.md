@@ -28,7 +28,7 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 | G8 | 窗口装饰绘制辅助 | P2 | 只有阴影边距 + 透明清屏，无内置装饰绘制 |
 | G9 | 高质量模糊 / backdrop 采样 | P2 | Layer blur 为 9×9 近似；Material 不读 backdrop |
 | G10 | 文本表面语义投影（World / AT-SPI） | P1 · libliui 侧已实现 | 已公开文本表面投影与 terminal 角色（libliui 381a826）；Orca 端到端待 litty |
-| G11 | 主动播报与变更合并（announce / text.changed） | P1 | 公开头未见播报 API；LAP 有 observe.subscribe，但缺通用合并/节流策略 |
+| G11 | 主动播报与变更合并（announce / text.changed） | P1 · libliui 侧已实现 | 已公开三层 announce 入口与固定窗口 polite 合并（libliui 36e38e2）；Orca/LAP 端到端待 litty |
 
 > **最大架构差异**：无障碍（AT-SPI）与 LAP 同源共 World；G10/G11 是把这项差异发挥出来
 > 并下沉到 libliui 的关键项。
@@ -362,7 +362,19 @@ Terminal，经真实 AT-SPI 总线验证 terminal 角色、宽/组合字符矩�
 
 ---
 
-## G11. 主动播报与变更合并（announcement / text.changed）—— P1
+## G11. 主动播报与变更合并（announcement / text.changed）—— P1（libliui 侧已实现）
+
+**状态（2026-12-27）**：已在 libliui 提交 `36e38e2` 补齐 libliui 侧：无障碍桥新增
+`libliui_ui_a11y_announce`（AT-SPI `Announcement` 信号，politeness 1/2），
+World 适配器与宿主分别提供 `libliui_agency_atspi_announce` /
+`libliui_agency_host_announce`。策略在桥内按目标对象实现：polite 在固定时间窗
+（`libliui_ui_a11y_desc.announce_window_ms`，缺省 100 ms、最大 60000 ms）内合并，
+最后一条胜出、窗口结束发一次；assertive 立即发出；窗口由桥的 sd-event 定时器驱动。
+公告不改变 World/World seq/LAP 事件；消息须为非空合法 UTF-8 且 ≤4096 字节。
+真实 AT-SPI 测试验证 50 条 polite + 1 条 assertive 只收到 2 条事件且最终消息不丢；
+`ui.a11y_announce_api`/`agency.atspi_api`/`agency_host.c_abi` 覆盖参数与旧描述符兼容。
+**仍待**：litty 中 Orca 真实朗读、LAP 订阅在终端高频输出下的发布频率控制（按帧发布
+World 文本节点，而非逐字 set_node）、大文本性能验收。下方保留原缺口记录作背景。
 
 **现状**
 - LAP 已有 `observe.subscribe` 与事件类型（含 `text.changed`，按 `seq` 排序）
@@ -377,8 +389,9 @@ Terminal，经真实 AT-SPI 总线验证 terminal 角色、宽/组合字符矩�
 
 **建议**
 - libliui 无障碍桥提供 announce/公告入口，并规定合并/节流策略；或由 World 提供统一的
-  text.changed 增量事件，由 AT-SPI 桥与 LAP 订阅共用。
+  text.changed 增量事件，由 AT-SPI 桥与 LAP 订阅共用。**已实现前者**（libliui 36e38e2）。
 - 默认策略：高频输出合并到固定时间窗；动作/模式变化即时；受 reduced-motion/用户偏好影响。
+  **已实现**固定窗口 polite 合并（last wins）与 assertive 立即；偏好由应用/宿主选择窗口。
 
 **验收**
 - 高频输出下 AT-SPI 与 LAP 事件数量受控、最终状态不丢；Orca 朗读合理；
@@ -436,8 +449,9 @@ Terminal，经真实 AT-SPI 总线验证 terminal 角色、宽/组合字符矩�
 2. **G2 持久 PTY 会话** —— 已实现（libliui 6f17712）。
 3. **G3 逐格文本渲染与度量** —— 已实现（libliui 33c503c、408c1f0，含过程绘制框线/块字符）；
    **G10/G11 的投影设计应与 G3 一起确定**。
-4. **G10/G11 文本表面语义投影与播报/变更合并** —— G10 的 libliui 侧已实现
-   （libliui 381a826；Orca 端到端待 litty）；**G11 播报/变更合并仍待做**。
+4. **G10/G11 文本表面语义投影与播报/变更合并** —— 两者的 libliui 侧均已实现
+   （G10：libliui 381a826；G11：libliui 36e38e2）；Orca 端到端、LAP 高频发布控制与
+   大文本性能验收待 litty。
 5. **G4 背景模糊协议** —— 小，观感提升大。
 6. **G5 装饰/合成粗斜、G6 color-scheme** —— 中/小，逐步打磨。
 7. **G7–G9** —— 按样张与实际需要决定。

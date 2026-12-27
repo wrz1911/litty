@@ -195,8 +195,9 @@ LAP 即 libliui Agency Protocol。
      `org_kde_kwin_blur` 自 KWin 6.7 起已移除（P1）。
   5. **G5 文字装饰多风格与合成粗斜体**（P1）。
   6. **G10 文本表面语义投影（终端 World/AT-SPI）与 G11 播报/变更合并**：最大化架构差异，
-     需要下沉为 libliui 通用能力（P1）。**G10 的 libliui 侧已实现**（libliui 381a826，
-     `text_surface` 投影 + terminal 角色）；G11 播报/变更合并仍待做，Orca 端到端待 litty。
+     需要下沉为 libliui 通用能力（P1）。**G10 与 G11 的 libliui 侧均已实现**
+     （G10：libliui 381a826，`text_surface` 投影 + terminal 角色；G11：libliui 36e38e2，
+     三层 announce 入口 + 固定窗口 polite 合并）；Orca 端到端与 LAP 高频发布控制待 litty。
   7. 次级项：跟随系统深浅色（portal color-scheme）、字体栅格化策略、窗口装饰绘制辅助、
      高质量模糊/backdrop 采样（P2）。
 - **设置属于应用层且是后期能力**，不放进 libliui 框架；初期不实现配置层，默认值必须完整可用。
