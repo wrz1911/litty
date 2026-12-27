@@ -22,7 +22,7 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 | G2 | 持久 PTY 会话形态 | P0 · 已实现 | 已公开 `libliui_unix_pty_session_*` 与 `PtySession`（libliui 6f17712） |
 | G3 | 逐格文本渲染入口与逐字形度量 | P0 · 已实现 | 已公开 `draw_text_cells` 与过程绘制框线/块字符（libliui 33c503c、408c1f0） |
 | G4 | 合成器背景模糊协议 | P1 · libliui 侧已实现 | 已接入 `ext-background-effect-v1`，KWin 实测可见模糊（libliui 22793b4）；应用层不透明度联动待 litty |
-| G5 | 文字装饰多风格与合成粗斜体 | P1 | 只有单线装饰；斜体不做合成 |
+| G5 | 文字装饰多风格与合成粗斜体 | P1 · libliui 侧已实现 | 多风格下划线 + 缺字面合成粗斜（libliui 0fec614）；SGR 映射与截图验收待 litty |
 | G6 | 跟随系统深浅色（portal color-scheme） | P2 | 只读 reduced-motion / contrast |
 | G7 | 字体栅格化策略 | P2 | 固定灰度 + 1/4px 子像素；有 1–4× 超采样 |
 | G8 | 窗口装饰绘制辅助 | P2 | 只有阴影边距 + 透明清屏，无内置装饰绘制 |
@@ -232,7 +232,21 @@ capability 存在，`core.background_blur_wayland` 通过；WAYLAND_DEBUG 确认
 
 ---
 
-## G5. 文字装饰多风格与合成粗斜体 —— P1
+## G5. 文字装饰多风格与合成粗斜体 —— P1（libliui 侧已实现）
+
+**状态（2026-12-27）**：已在 libliui 提交 `0fec614` 补齐 libliui 侧：
+`libliui_text_underline_style`（single=1/double=2/curly=3/dotted=4/dashed=5，
+对应 SGR 4:1–4:5）与 `libliui_text_style.underline_style`（0/缺省=单线，旧
+struct_size 仍合法）；只有 underline 使用该样式，strikethrough/overline 仍单实线。
+缺真实斜体/粗体字面时自动合成：约 12° 剪切 + FreeType embolden，仅影响字形轮廓/
+图集与文本轮廓 Path，不改变 shaping advance、布局、命中、选区或光标；颜色/位图
+字形不合成；JetBrains Mono 真实 Italic/SemiBold 不受影响，Noto Sans Mono CJK SC
+无斜体时自动合成斜体。验证：`core.cpp_application`（样式值/旧尺寸、JetBrains 与
+CJK 合成元数据）、`core.canvas_core_offscreen`（五种下划线图案像素、合成粗体墨量
++≥10%、合成斜体 centroid 右移 >1px）、`core.xun_draw`、ABI/索引通过；临时 PPM
+样张人工确认 SGR 4:1–4:5 与 CJK 合成样例（转储代码已移除）。**仍待**：litty 将
+VT SGR 4:0–4:5 与 bold/italic 映射到这些样式并做实际终端截图对比；OpenType 特性
+选择（默认关连字/`zero` 等）未实现，留作后续。下方保留原缺口记录作背景。
 
 **现状**
 - 文本样式标志只有 bold / underline / strikethrough / overline / italic + weight +
@@ -251,8 +265,10 @@ capability 存在，`core.background_blur_wayland` 通过；WAYLAND_DEBUG 确认
 **建议**
 - 装饰样式枚举（solid / double / curly / dotted / dashed）+ 位置/粗细覆盖；
   可作为 G3 网格 API 的一部分，或先由终端应用用 Path 自绘（需要 G3 给出位置）。
-- 合成粗体/斜体：缺字面时自动生效（内部行为，不暴露开关）。
+  **已实现**（libliui 0fec614；粗细覆盖沿用 decoration_thickness，位置沿用字体度量）。
+- 合成粗体/斜体：缺字面时自动生效（内部行为，不暴露开关）。**已实现**（libliui 0fec614）。
 - OpenType 特性选择（如默认关连字、`zero` 等）若需要，也在这里一次想清楚。
+  **未实现**，留作后续。
 
 **验收**
 - SGR 4:1–4:5 截图对比；缺斜体字体的测试样张；默认字体不受影响；
@@ -471,7 +487,8 @@ World 文本节点，而非逐字 set_node）、大文本性能验收。下方�
    大文本性能验收待 litty。
 5. **G4 背景模糊协议** —— libliui 侧已实现（libliui 22793b4）；应用层不透明度
    联动与圆角区域待 litty。
-6. **G5 装饰/合成粗斜、G6 color-scheme** —— 中/小，逐步打磨。
+6. **G5 装饰/合成粗斜** —— libliui 侧已实现（libliui 0fec614）；SGR 映射与截图
+   验收待 litty。**G6 color-scheme** 仍待做，中/小。
 7. **G7–G9** —— 按样张与实际需要决定。
 
 ## 待验证（真实 KWin 会话）
