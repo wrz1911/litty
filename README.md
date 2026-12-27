@@ -45,7 +45,8 @@
   可从 `observe.snapshot` 直接发现参数约定）、`input.inject` 键/指针/文本/IME/焦点注入、
   `terminal.run`/`terminal.write` 直接 PTY 命令、`terminal.status`、
   `terminal.announce`（polite/assertive 屏幕阅读器公告，Agent 执行
-  `terminal.run` 时自动 polite 播报）、`render.snapshot`（仅 litty 自己窗口帧，bgra8）。
+  `terminal.run` 时自动 polite 播报）、`render.snapshot`（仅 litty 自己窗口帧；
+  bgra8 或 PNG（`format:"png"`，经 libliui_image 服务端编码），支持 inline/artifact）。
 - AT-SPI：同一 World 自动投影（host `atspi_application_name = litty`），终端角色、
   文本、caret/anchor 选区、逐字符几何、Text 滚动（`ScrollSubstringTo`）经真实
   AT-SPI 总线验证（只读终端不经 AT-SPI 修改选区）；`Announcement` 信号经真实
@@ -69,6 +70,8 @@
 - 鼠标/焦点上报：bash 会话中原始模式助手开启 1000/1006/1004；LAP 注入左键按下/
   松开（SGR `0;5;3M`/`m`）、滚轮（按钮 64）、Ctrl 修饰点击、Shift 点击不发给
   PTY（本地选区）、焦点失去/得到（`CSI O`/`CSI I`）；助手退出后模式复位。
+- PNG 渲染：`render.snapshot` 的 `format:"png"` 返回 1440×900 RGBA PNG（inline 与
+  artifact 两种传输均可解码），与 bgra8 经客户端转换的 PNG 逐像素一致；未知格式报错。
 - 外观与播报：窗口帧角点 alpha=0、内部 alpha=224（12px 圆角 + 0.88 不透明度）；
   AT-SPI 监听器收到 `hello-announce`(polite)、`Agent ran: …`(polite) 与
   `urgent`(assertive)，World seq 不变。
@@ -79,13 +82,14 @@
 
 圆角模糊区域、阴影/自绘装饰、
 Agent 独立 PTY 会话、运行期授权审批（当前为开发期 Grant）、
-渲染 PNG/性能验收等。
+性能验收等。
 
 ## 构建与运行
 
 依赖（Arch）：`libghostty-vt`、`xkbcommon`、`nlohmann-json`、`ttf-jetbrains-mono`、
 `noto-fonts-cjk`；libliui 可通过安装的 CMake 包或相邻 checkout 的
-`../libliui/build-jing-release` 提供（默认后者）。
+`../libliui/build-jing-release` 提供（默认后者）。litty 依赖 libliui 的 PNG 图像
+模块：配置 libliui 时需开启 `-DLIBLIUI_BUILD_IMAGE=ON`（默认关闭）。
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++

@@ -272,7 +272,8 @@ LAP 即 libliui Agency Protocol。
   与示例自描述，libliui f41f7d4）；`terminal.status`（滚动条/光标/
   活动屏幕/键盘模式）；`terminal.announce` 与 Agent 命令自动 polite 播报
   （G11 AT-SPI Announcement，不改变 World seq）；
-  `render.snapshot`（仅本窗口帧，bgra8/artifact）。
+  `render.snapshot`（仅本窗口帧；bgra8 或 PNG——`format:"png"` 经 libliui_image
+  服务端编码，inline/artifact）。
 - **AT-SPI 同源**：host `atspi_application_name = litty`，真实总线已验证 app/window/
   terminal 角色、文本、caret/anchor 选区、逐字符几何与 Text 滚动（只读 terminal
   接受 `ScrollSubstringTo`，经 World `scroll` 动作；libliui 7a5d7b6）以及
@@ -285,12 +286,14 @@ LAP 即 libliui Agency Protocol。
   圆角窗口帧（角点 alpha=0/内部 224）与 AT-SPI 公告（polite/assertive、不改 seq）验证。
   鼠标/焦点上报经原始模式助手与 LAP 注入验证（SGR 按下/松开、滚轮 64、Ctrl 修饰、
   Shift 旁路、`CSI O/I` 焦点事件，退出后模式复位）。
+  PNG 渲染经 LAP 验证：`format:"png"` 的 inline/artifact 结果均解码为 1440×900 RGBA，
+  并与 bgra8 经客户端转换的 PNG 逐像素一致。
 - **验证手段**：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI
   客户端；渲染验证用 LAP `render.snapshot` 取本窗口帧，无需全屏截图。
 - **独有差异点（当前市面终端不具备）**：Agent 直接操作 PTY（非键鼠模拟），且其输入
   回显与输出与人类输入共享同一屏幕、同一 World、同一 AT-SPI 投影。
 - **尚未实现**：圆角模糊区域、阴影/自绘装饰、Agent 独立 PTY
-  会话、运行期授权审批（当前开发期静态 Grant）、PNG 渲染与性能验收。
+  会话、运行期授权审批（当前开发期静态 Grant）、性能验收。
 
 ---
 

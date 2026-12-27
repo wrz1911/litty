@@ -5,6 +5,7 @@
 #include <libliui/agency/text_surface.h>
 #include <libliui/agency_host/host.h>
 #include <libliui/core/window.hpp>
+#include <libliui/image/image.h>
 
 #include <nlohmann/json.hpp>
 #include <xkbcommon/xkbcommon.h>
@@ -144,6 +145,53 @@ std::string encode_base64(const std::uint8_t *data, std::size_t size) {
         out.push_back('=');
     }
     return out;
+}
+
+// Encode one premultiplied BGRA window frame as a straight-alpha PNG through
+// libliui_image. The frame comes from libliui's window capture (premultiplied
+// BGRA), while libliui_image_create takes premultiplied RGBA.
+bool encode_png_frame(const std::vector<std::uint8_t> &frame,
+                      std::uint32_t width, std::uint32_t height,
+                      std::vector<std::uint8_t> &out) {
+    if (width == 0 || height == 0) {
+        return false;
+    }
+    const std::size_t pixel_count =
+        static_cast<std::size_t>(width) * height;
+    if (frame.size() != pixel_count * 4u) {
+        return false;
+    }
+    std::vector<std::uint8_t> rgba(frame.size());
+    for (std::size_t i = 0; i < frame.size(); i += 4u) {
+        rgba[i] = frame[i + 2];
+        rgba[i + 1] = frame[i + 1];
+        rgba[i + 2] = frame[i];
+        rgba[i + 3] = frame[i + 3];
+    }
+    libliui_image *image = nullptr;
+    if (libliui_image_create(width, height, rgba.data(),
+                             static_cast<std::uint32_t>(rgba.size()),
+                             &image) != LIBLIUI_RESULT_OK ||
+        image == nullptr) {
+        if (image != nullptr) {
+            libliui_image_destroy(image);
+        }
+        return false;
+    }
+    libliui_image_buffer buffer{};
+    buffer.struct_size = sizeof(buffer);
+    const libliui_result result = libliui_image_encode_png(image, &buffer);
+    bool ok = false;
+    if (result == LIBLIUI_RESULT_OK && buffer.data != nullptr &&
+        buffer.length > 0) {
+        const auto *bytes =
+            static_cast<const std::uint8_t *>(buffer.data);
+        out.assign(bytes, bytes + buffer.length);
+        ok = true;
+    }
+    libliui_image_buffer_destroy(&buffer);
+    libliui_image_destroy(image);
+    return ok;
 }
 
 std::string truncate_utf8(std::string_view text, std::size_t max_bytes) {
@@ -419,8 +467,7 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_render(void *userdata,
     } catch (const std::exception &) {
         return LIBLIUI_RESULT_INVALID_ARGUMENT;
     }
-    if (format != "bgra8") {
-        // PNG encoding needs libliui_image; litty returns raw window frames.
+    if (format != "bgra8" && format != "png") {
         return LIBLIUI_RESULT_UNSUPPORTED;
     }
     if (transport != "auto" && transport != "inline" &&
@@ -428,19 +475,33 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_render(void *userdata,
         return LIBLIUI_RESULT_INVALID_ARGUMENT;
     }
 
+    std::vector<std::uint8_t> png_frame;
+    const std::uint8_t *payload = self->frame.data();
+    std::size_t payload_size = self->frame.size();
+    std::string encoding = "bgra8";
+    std::string media_type = "image/bgra8";
+    if (format == "png") {
+        if (!encode_png_frame(self->frame, self->frame_width,
+                              self->frame_height, png_frame)) {
+            return LIBLIUI_RESULT_INTERNAL;
+        }
+        payload = png_frame.data();
+        payload_size = png_frame.size();
+        encoding = "png";
+        media_type = "image/png";
+    }
     nlohmann::json result{{"width", self->frame_width},
                           {"height", self->frame_height},
-                          {"encoding", "bgra8"},
+                          {"encoding", encoding},
                           {"frame_generation", self->frame_generation}};
     const bool artifact =
         transport == "artifact" ||
         (transport == "auto" &&
-         ((self->frame.size() + 2u) / 3u) * 4u > (2u << 20));
+         ((payload_size + 2u) / 3u) * 4u > (2u << 20));
     if (artifact) {
         char *id = nullptr;
         const libliui_result stored = libliui_agency_world_put_blob(
-            self->world, self->frame.data(), self->frame.size(), "image/bgra8",
-            &id);
+            self->world, payload, payload_size, media_type.c_str(), &id);
         if (stored != LIBLIUI_RESULT_OK || id == nullptr) {
             if (id != nullptr) {
                 libliui_agency_string_free(id);
@@ -452,13 +513,13 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_render(void *userdata,
         libliui_agency_string_free(id);
         result["transport"] = "artifact";
         result["artifact"] = {{"id", id_string},
-                              {"size", self->frame.size()},
-                              {"media_type", "image/bgra8"}};
+                              {"size", payload_size},
+                              {"media_type", media_type}};
         result["artifact_id"] = id_string;
     } else {
         result["transport"] = "inline";
         result["image_base64"] =
-            encode_base64(self->frame.data(), self->frame.size());
+            encode_base64(payload, payload_size);
     }
     const std::string encoded = result.dump();
     char *copy = static_cast<char *>(std::malloc(encoded.size() + 1u));

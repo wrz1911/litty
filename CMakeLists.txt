@@ -27,7 +27,7 @@ find_package(libliui CONFIG QUIET)
 set(LITTY_LIBLIUI_RPATH "")
 if(libliui_FOUND)
     set(LITTY_LIBLIUI_TARGETS libliui::core libliui::unix libliui::agency
-        libliui::agency_host)
+        libliui::agency_host libliui::image)
     message(STATUS "litty: using installed libliui")
 else()
     if(NOT EXISTS "${LITTY_LIBLIUI_BUILD_DIR}/liblibliui_core.so")
@@ -35,7 +35,13 @@ else()
             "litty: libliui was not found. Install libliui, or build it in "
             "${LITTY_LIBLIUI_BUILD_DIR} (or set LITTY_LIBLIUI_BUILD_DIR).")
     endif()
-    foreach(component IN ITEMS core unix agency agency_host)
+    if(NOT EXISTS "${LITTY_LIBLIUI_BUILD_DIR}/liblibliui_image.so")
+        message(FATAL_ERROR
+            "litty: the libliui image module is required for PNG rendering; "
+            "configure libliui with -DLIBLIUI_BUILD_IMAGE=ON and build it in "
+            "${LITTY_LIBLIUI_BUILD_DIR}.")
+    endif()
+    foreach(component IN ITEMS core unix agency agency_host image)
         add_library(libliui::${component} SHARED IMPORTED)
         set_target_properties(libliui::${component} PROPERTIES
             IMPORTED_LOCATION
@@ -44,7 +50,7 @@ else()
                 "${LITTY_LIBLIUI_SOURCE_DIR}/include")
     endforeach()
     set(LITTY_LIBLIUI_TARGETS libliui::core libliui::unix libliui::agency
-        libliui::agency_host)
+        libliui::agency_host libliui::image)
     set(LITTY_LIBLIUI_RPATH "${LITTY_LIBLIUI_BUILD_DIR}")
     message(STATUS "litty: using libliui build tree ${LITTY_LIBLIUI_BUILD_DIR}")
 endif()
