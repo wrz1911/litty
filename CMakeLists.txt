@@ -64,7 +64,8 @@ add_library(litty_core STATIC
     src/keys.cpp
     src/lap.cpp
     src/terminal.cpp
-    src/theme.cpp)
+    src/theme.cpp
+    src/window_config.cpp)
 target_include_directories(litty_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(litty_core PUBLIC
     ${LITTY_LIBLIUI_TARGETS}
@@ -92,4 +93,13 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME litty.terminal COMMAND litty_terminal_test)
     set_tests_properties(litty.terminal PROPERTIES TIMEOUT 30)
+
+    add_executable(litty_window_config_test tests/window_config_test.cpp)
+    target_link_libraries(litty_window_config_test PRIVATE litty_core)
+    if(LITTY_LIBLIUI_RPATH)
+        set_target_properties(litty_window_config_test
+            PROPERTIES BUILD_RPATH "${LITTY_LIBLIUI_RPATH}")
+    endif()
+    add_test(NAME litty.window_config COMMAND litty_window_config_test)
+    set_tests_properties(litty.window_config PROPERTIES TIMEOUT 30)
 endif()

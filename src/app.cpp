@@ -32,6 +32,7 @@
 #include "lap.hpp"
 #include "terminal.hpp"
 #include "theme.hpp"
+#include "window_config.hpp"
 
 extern "C" char **environ;
 
@@ -168,6 +169,7 @@ private:
     [[nodiscard]] std::vector<TabRect> tab_rects() const;
     void request_exit(int exit_code);
     void fail(const char *message);
+    void flush_window_size();
     [[nodiscard]] std::uint32_t cell_width_px() const;
     [[nodiscard]] std::uint32_t cell_height_px() const;
 
@@ -194,6 +196,9 @@ private:
     bool stop_requested_ = false;
     bool frame_failed_ = false;
     int exit_code_ = 0;
+    WindowSize window_size_ = default_window_size;
+    bool window_size_dirty_ = false;
+    std::optional<EventSource> window_size_timer_;
     std::uint16_t cols_ = 0;
     std::uint16_t rows_ = 0;
     float cell_width_ = 0.0f;
@@ -1701,14 +1706,27 @@ int LittyApp::run(const Options &options) {
         maximized_ = state.maximized;
         fullscreen_ = state.fullscreen;
         tiled_ = state.tiled;
+        // Remember the floating content size only. Maximized, tiled and
+        // fullscreen sizes are compositor-driven and must not replace the
+        // normal size the user chose.
+        if (!state.maximized && !state.fullscreen && !state.tiled) {
+            const WindowSize size{state.width, state.height};
+            if (valid_window_size(size) && size != window_size_) {
+                window_size_ = size;
+                window_size_dirty_ = true;
+            }
+        }
         if (changed && window_) {
             (void)window_->request_frame();
         }
     };
 
+    window_size_ = load_window_size().value_or(default_window_size);
     auto window = Window::create(
         *app_,
-        Window::Options{.width = 960, .height = 600, .title = "litty"},
+        Window::Options{.width = window_size_.width,
+                        .height = window_size_.height,
+                        .title = "litty"},
         std::move(callbacks));
     if (!window) {
         std::fprintf(stderr, "litty: could not create the window\n");
@@ -1831,8 +1849,17 @@ int LittyApp::run(const Options &options) {
         return 1;
     }
     blink_timer_.emplace(std::move(*blink));
+    // Coalesce resizes to at most one config write per 500 ms; a final flush
+    // runs after the event loop returns.
+    auto window_size_save = app_->add_timer(
+        std::chrono::milliseconds(500), std::chrono::milliseconds(500),
+        [this] { flush_window_size(); });
+    if (window_size_save) {
+        window_size_timer_.emplace(std::move(*window_size_save));
+    }
 
     const auto loop = app_->run();
+    flush_window_size();
     if (!loop) {
         std::fprintf(stderr, "litty: the event loop failed\n");
         return 1;
@@ -1841,6 +1868,15 @@ int LittyApp::run(const Options &options) {
         return 1;
     }
     return exit_code_;
+}
+
+void LittyApp::flush_window_size() {
+    if (!window_size_dirty_) {
+        return;
+    }
+    if (save_window_size(window_size_)) {
+        window_size_dirty_ = false;
+    }
 }
 
 } // namespace

@@ -42,6 +42,11 @@
   产品决定）；浅色主题（背景 `{244,245,248}`@0.92、前景 `{32,35,42}` 等）与
   运行期 `Terminal::set_theme` 保留，供后期设置层使用；
   光标闪烁（DEC 模式 12，530ms，聚焦时闪烁，按键输入重置）。
+- 窗口尺寸记忆：启动时从 `$XDG_CONFIG_HOME/litty/window.conf`（默认
+  `~/.config/litty/window.conf`）恢复上次普通浮动窗口的逻辑尺寸（`width=`/`height=`）；
+  首次或文件无效时默认 960×600。尺寸变化后 500ms 内写入（临时文件 + 原子 rename；
+  连续拖动时最多每 500ms 一次），退出时再落盘；最大化/平铺/全屏期间的合成器尺寸
+  不覆盖已保存的普通尺寸。这是自动会话状态，不需要设置界面。
 - IME（text-input-v3）：光标矩形随终端光标更新；preedit 在光标处带下划线显示，
   commit / delete_before / delete_after 写入 PTY；LAP `input.inject` 支持 text/ime
   事件（可在无真实输入法时驱动测试）。
@@ -153,6 +158,11 @@
   U+E0B6/E0B4 端帽回退到 Adwaita Mono，端帽高度约 29px 对背景 31px 出现台阶和
   拼接感；Nerd 字形端帽高度 30→31px，红色/灰色胶囊圆润贴合。本地 kushal 主题同步：
   成功且瞬时完成隐藏右侧块，失败显示红色 ✗ 胶囊，耗时 ≥500ms 显示灰色时间胶囊。
+- 窗口尺寸记忆（2026-12-28）：配置缺失时以默认 960×600 启动；用 KWin 脚本把测试
+  窗口调为 1100×700 后，500ms 内 `window.conf` 写入 `width=1100`/`height=700`；
+  最大化（1707×914）再还原后配置保持 1100×700；正常关闭后以同一
+  `XDG_CONFIG_HOME` 重启，新窗口直接以 1100×700 打开。测试实例使用临时配置目录，
+  不改动真实用户配置；`litty.window_config` 单测覆盖解析、格式校验与原子写入回读。
 - 验证方式：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI 客户端；
   窗口帧通过 LAP `render.snapshot` 获取，不依赖全屏截图。
 
@@ -163,7 +173,7 @@
   用现有 Canvas 自绘满足（详见 [docs/LIBLIUI-GAPS.md](docs/LIBLIUI-GAPS.md)）。
 - 终端 v1（DESIGN）：Wayland/Vulkan 窗口、默认字体与深色主题、持久 PTY、格子渲染、
   选区/复制粘贴、滚轮回滚、IME、resize/标题/光标、CSD 自绘顶栏（内容即窗口、无自绘阴影边距）、默认背景
-  模糊与圆角、LAP + AT-SPI 同源 World、Agent 直接 PTY 与独立标签、Orca 端到端朗读、
+  模糊与圆角、窗口尺寸记忆、LAP + AT-SPI 同源 World、Agent 直接 PTY 与独立标签、Orca 端到端朗读、
   运行期授权审批均已在真实 KDE/KWin 会话验证；长跑与事件日志内存有界（见
   [docs/PERFORMANCE.md](docs/PERFORMANCE.md)）。
 - 跨出 v1 范围额外完成：多标签页、Agent 独立 PTY 会话（`terminal.session.open`）、
