@@ -90,6 +90,7 @@ struct TerminalStatus {
     std::uint16_t cursor_x = 0;
     std::uint16_t cursor_y = 0;
     bool cursor_visible = false;
+    bool cursor_blinking = false;
     std::string title{};
 };
 

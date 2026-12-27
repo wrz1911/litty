@@ -90,6 +90,7 @@ private:
     void on_key(const KeyEvent &event);
     void on_pointer(const PointerEvent &event);
     void on_paste(const PasteEvent &event);
+    void on_blink_timer();
     void copy_selection();
     void request_paste();
     [[nodiscard]] std::optional<std::pair<std::uint16_t, std::uint16_t>>
@@ -131,7 +132,10 @@ private:
     std::unique_ptr<Window> window_;
     std::unique_ptr<Lap> lap_;
     std::optional<EventSource> lap_timer_;
+    std::optional<EventSource> blink_timer_;
     bool focused_ = false;
+    bool cursor_blinking_ = false;
+    bool blink_phase_ = true;
     std::unique_ptr<Terminal> terminal_;
     std::optional<PtySession> pty_;
     std::optional<EventSource> pty_watch_;
@@ -195,8 +199,14 @@ void LittyApp::on_frame(Canvas &canvas) {
     if (!size) {
         return;
     }
+    // Transparent background only when the compositor actually provides
+    // background blur; without blur the window stays visually opaque.
+    const float background_alpha =
+        (window_ && window_->background_blur_active())
+            ? theme_.background_alpha
+            : 1.0f;
     if (!canvas.fill_rect(Rect{0.0f, 0.0f, size->width, size->height},
-                          to_color(theme_.background))) {
+                          to_color(theme_.background, background_alpha))) {
         fail("could not fill the window background");
         return;
     }
@@ -260,6 +270,10 @@ void LittyApp::on_frame(Canvas &canvas) {
     }
 
     const Snapshot snap = terminal_->snapshot();
+    cursor_blinking_ = snap.cursor.blinking;
+    if (!cursor_blinking_) {
+        blink_phase_ = true;
+    }
     render(canvas, snap);
     update_title();
     if (lap_ && lap_->active()) {
@@ -282,6 +296,12 @@ void LittyApp::on_frame(Canvas &canvas) {
 void LittyApp::on_key(const KeyEvent &event) {
     if (terminal_ == nullptr) {
         return;
+    }
+    if (event.pressed && cursor_blinking_) {
+        blink_phase_ = true;
+        if (window_) {
+            (void)window_->request_frame();
+        }
     }
     const bool shift = (event.mods & libliui::core::modifier_shift) != 0;
     const bool ctrl = (event.mods & libliui::core::modifier_ctrl) != 0;
@@ -470,6 +490,22 @@ void LittyApp::on_paste(const PasteEvent &event) {
         return;
     }
     if (terminal_->paste(event.text) && window_) {
+        (void)window_->request_frame();
+    }
+}
+
+void LittyApp::on_blink_timer() {
+    if (!focused_ || !cursor_blinking_) {
+        if (!blink_phase_) {
+            blink_phase_ = true;
+            if (window_) {
+                (void)window_->request_frame();
+            }
+        }
+        return;
+    }
+    blink_phase_ = !blink_phase_;
+    if (window_) {
         (void)window_->request_frame();
     }
 }
@@ -687,7 +723,10 @@ void LittyApp::render(Canvas &canvas, const Snapshot &snap) {
     }
 
     const Cursor &cursor = snap.cursor;
-    const bool show_cursor = cursor.visible && cursor.column < snap.cols &&
+    const bool cursor_blink_ok =
+        !cursor.blinking || !focused_ || blink_phase_;
+    const bool show_cursor = cursor_blink_ok && cursor.visible &&
+                             cursor.column < snap.cols &&
                              cursor.row < snap.rows;
     const std::uint16_t cursor_start =
         cursor.column > 0 && cursor.wide_tail ? cursor.column - 1
@@ -817,6 +856,7 @@ int LittyApp::run(const Options &options) {
     callbacks.paste = [this](const PasteEvent &event) { on_paste(event); };
     callbacks.focus = [this](bool focused) {
         focused_ = focused;
+        blink_phase_ = true;
         if (window_) {
             (void)window_->request_frame();
         }
@@ -832,6 +872,8 @@ int LittyApp::run(const Options &options) {
         return 1;
     }
     window_ = std::make_unique<Window>(std::move(*window));
+    (void)window_->set_transparent(true);
+    (void)window_->set_background_blur(true);
 
     lap_ = std::make_unique<Lap>();
     LapOps ops;
@@ -863,6 +905,14 @@ int LittyApp::run(const Options &options) {
         return 1;
     }
     lap_timer_.emplace(std::move(*tick));
+    auto blink = app_->add_timer(
+        std::chrono::milliseconds(530), std::chrono::milliseconds(530),
+        [this] { on_blink_timer(); });
+    if (!blink) {
+        std::fprintf(stderr, "litty: could not schedule cursor blinking\n");
+        return 1;
+    }
+    blink_timer_.emplace(std::move(*blink));
 
     const auto loop = app_->run();
     if (!loop) {

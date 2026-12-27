@@ -21,7 +21,7 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 | G1 | 公开事件源（fd watch + 定时器） | P0 · 已实现 | 已公开 `application_watch_fd` / `add_timer` / `event_source_cancel`（libliui e3a6a4b） |
 | G2 | 持久 PTY 会话形态 | P0 · 已实现 | 已公开 `libliui_unix_pty_session_*` 与 `PtySession`（libliui 6f17712） |
 | G3 | 逐格文本渲染入口与逐字形度量 | P0 · 已实现 | 已公开 `draw_text_cells` 与过程绘制框线/块字符（libliui 33c503c、408c1f0） |
-| G4 | 合成器背景模糊协议 | P1 · libliui 侧已实现 | 已接入 `ext-background-effect-v1`，KWin 实测可见模糊（libliui 22793b4）；应用层不透明度联动待 litty |
+| G4 | 合成器背景模糊协议 | P1 · libliui 侧已实现 | 已接入 `ext-background-effect-v1`，KWin 实测可见模糊（libliui 22793b4）；litty 已联动（窗口透明、默认背景不透明度 0.88、能力可用才生效，2026-12-27）；圆角模糊区域待做 |
 | G5 | 文字装饰多风格与合成粗斜体 | P1 · libliui 侧已实现 | 多风格下划线 + 缺字面合成粗斜（libliui 0fec614）；litty 已映射 SGR 4:0–4:5 与粗/斜（缺面合成）并通过窗口帧验证（2026-12-27） |
 | G6 | 跟随系统深浅色（portal color-scheme） | P2 | 只读 reduced-motion / contrast |
 | G7 | 字体栅格化策略 | P2 | 固定灰度 + 1/4px 子像素；有 1–4× 超采样 |
@@ -488,8 +488,8 @@ World 文本节点，而非逐字 set_node）、大文本性能验收。下方�
    节点并经 LAP 与真实 AT-SPI 验证（含 Agent 直接 PTY 接口的输入/输出投影）；
    选区/滚动 World 动作、复制粘贴与 AT-SPI 选区读取已接入；G11 尚未接入；
    Orca 端到端、LAP 高频发布控制与大文本性能验收待 litty。
-5. **G4 背景模糊协议** —— libliui 侧已实现（libliui 22793b4）；应用层不透明度
-   联动与圆角区域待 litty。
+5. **G4 背景模糊协议** —— libliui 侧已实现（libliui 22793b4）；litty 已做透明与
+   默认不透明度联动（2026-12-27，KWin 协议请求与窗口帧 alpha 验证）；圆角区域待做。
 6. **G5 装饰/合成粗斜** —— libliui 侧已实现（libliui 0fec614）；litty 已完成
    SGR 映射与窗口帧验证（2026-12-27）。**G6 color-scheme** 仍待做，中/小。
 7. **G7–G9** —— 按样张与实际需要决定。

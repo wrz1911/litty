@@ -200,7 +200,8 @@ LAP 即 libliui Agency Protocol。
      含过程绘制框线/块字符（双线/虚线/圆弧/对角线回退字体）。
   4. **G4 `ext-background-effect-v1` 合成器背景模糊协议**：**libliui 侧已实现**
      （libliui 22793b4，KWin 实测可见模糊；旧的 `org_kde_kwin_blur` 自 KWin 6.7
-     起已移除）；litty 的应用层不透明度联动与圆角区域待做（P1）。
+     起已移除）；litty 已做窗口透明与默认背景不透明度 0.88 联动（2026-12-27，
+     模糊仅在合成器能力可用时生效、窗口帧 alpha 验证）；圆角区域待做（P1）。
   5. **G5 文字装饰多风格与合成粗斜体**：**libliui 侧已实现**（libliui 0fec614，
      五种下划线 + 缺字面合成粗斜，像素测试与样张通过）；litty 已把 VT SGR 4:0–4:5
      与 bold/italic（缺面合成）映射到这些样式，并经窗口帧验证（2026-12-27）。
@@ -208,8 +209,8 @@ LAP 即 libliui Agency Protocol。
      需要下沉为 libliui 通用能力（P1）。**G10 与 G11 的 libliui 侧均已实现**
      （G10：libliui 381a826，`text_surface` 投影 + terminal 角色；G11：libliui 36e38e2，
      三层 announce 入口 + 固定窗口 polite 合并）；litty 已用 text_surface 投影
-     terminal 节点并经 LAP 快照与真实 AT-SPI 验证；G11 播报、选区/滚动动作与 LAP
-     高频发布控制仍待 litty。
+     terminal 节点并经 LAP 快照与真实 AT-SPI 验证；G11 播报与 LAP 高频发布控制
+     仍待 litty。
   7. 次级项：跟随系统深浅色（portal color-scheme）、字体栅格化策略、窗口装饰绘制辅助、
      高质量模糊/backdrop 采样（P2）。
 - **设置属于应用层且是后期能力**，不放进 libliui 框架；初期不实现配置层，默认值必须完整可用。
@@ -254,6 +255,8 @@ LAP 即 libliui Agency Protocol。
 - **选区与复制粘贴**：鼠标拖选、双击选词、三击选行；选区高亮；
   Ctrl+Shift+C / Ctrl+Shift+V（bracketed paste 编码）；LAP `set_text_selection`
   动作与 World caret/anchor、AT-SPI 选区读取同源。
+- **默认外观**：窗口透明 + 合成器背景模糊（支持时默认开启、背景不透明度 0.88；
+  不支持模糊时保持不透明）；光标闪烁（DEC 模式 12，530ms，聚焦时闪烁，输入重置）。
 - **LAP World 与 Agent PTY 接口**：`--agency SOCKET`；`litty.window` + `litty.terminal`
   （role=terminal，value/text.rects/caret/anchor 来自 `libliui_agency_text_surface_*`）；
   `terminal.run` / `terminal.write` 直接写 PTY；`input.inject` 键注入；
@@ -266,13 +269,13 @@ LAP 即 libliui Agency Protocol。
 - **兼容性验证**：fish 4.9.3 + oh-my-posh 33.6.1 启动链；bash legacy 路径；
   Tab 补全、上箭头历史、Ctrl+C、标题随前台命令变化；LAP 驱动完整回路；
   滚动深度/滚轮步长/AT-SPI 滚动方向验证；选区（World/AT-SPI/高亮/鼠标/双击）与
-  Ctrl+Shift+C/V 剪贴板粘贴验证。
+  Ctrl+Shift+C/V 剪贴板粘贴验证；透明+模糊协议请求、窗口帧背景 alpha 与光标闪烁
+  帧差分验证。
 - **验证手段**：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI
   客户端；渲染验证用 LAP `render.snapshot` 取本窗口帧，无需全屏截图。
 - **独有差异点（当前市面终端不具备）**：Agent 直接操作 PTY（非键鼠模拟），且其输入
   回显与输出与人类输入共享同一屏幕、同一 World、同一 AT-SPI 投影。
-- **尚未实现**：IME、光标闪烁、透明与背景模糊（G4 应用侧）、
-  圆角/阴影/自绘装饰、G11 播报接入、Agent 独立 PTY
+- **尚未实现**：IME、圆角/阴影/自绘装饰、G11 播报接入、Agent 独立 PTY
   会话、运行期授权审批（当前开发期静态 Grant）、PNG 渲染与性能验收。
 
 ---

@@ -26,6 +26,9 @@ struct Theme {
     float line_height = 21.0f; // logical pixels
     float padding = 14.0f;     // logical pixels around the grid
     Rgb background{27, 30, 36};
+    // Opacity used when the window is transparent and the compositor
+    // advertises background blur; otherwise the background is drawn opaque.
+    float background_alpha = 0.88f;
     Rgb foreground{215, 218, 224};
     Rgb cursor{143, 180, 255};
     Rgb selection{51, 65, 90};

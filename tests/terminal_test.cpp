@@ -506,6 +506,18 @@ void test_selection_and_paste() {
     CHECK(!terminal.paste(""));
 }
 
+void test_cursor_blink_mode() {
+    const litty::Theme theme = litty::default_theme();
+    litty::Terminal terminal(20, 4, theme);
+    CHECK(!terminal.status().cursor_blinking);
+    terminal.write("\x1b[?12h");
+    CHECK(terminal.status().cursor_blinking);
+    CHECK(terminal.snapshot().cursor.blinking);
+    terminal.write("\x1b[?12l");
+    CHECK(!terminal.status().cursor_blinking);
+    CHECK(!terminal.snapshot().cursor.blinking);
+}
+
 } // namespace
 
 int main() {
@@ -523,6 +535,7 @@ int main() {
     test_key_encoding();
     test_scrollback_and_status();
     test_selection_and_paste();
+    test_cursor_blink_mode();
     if (failures == 0) {
         std::printf("litty.terminal: all checks passed\n");
         return 0;

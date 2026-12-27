@@ -510,6 +510,13 @@ TerminalStatus Terminal::status() const {
                          &result.cursor_y);
     ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE,
                          &result.cursor_visible);
+    GhosttyTerminalModeConfig blink_mode{};
+    blink_mode.mode = GHOSTTY_MODE_CURSOR_BLINKING;
+    blink_mode.value = false;
+    if (ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_MODE,
+                             &blink_mode) == GHOSTTY_SUCCESS) {
+        result.cursor_blinking = blink_mode.value;
+    }
     result.title = title();
     return result;
 }
