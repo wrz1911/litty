@@ -1707,6 +1707,12 @@ void Lap::publish(const std::vector<LapSessionView> &sessions,
     window_node.bounds[1] = 0.0;
     window_node.bounds[2] = geometry.window_width;
     window_node.bounds[3] = geometry.window_height;
+    // AT-SPI consumers (Orca) identify the active window by the "active"
+    // state; without it the terminal script is never activated and
+    // announcements from this window are ignored.
+    window_node.flags =
+        LIBLIUI_AGENCY_NODE_FOCUSABLE |
+        (focused ? LIBLIUI_AGENCY_NODE_ACTIVE : 0u);
     (void)libliui_agency_world_set_node(impl.world, &window_node);
 
     std::vector<std::string> published;

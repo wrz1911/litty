@@ -72,7 +72,9 @@
 - AT-SPI：同一 World 自动投影（host `atspi_application_name = litty`），终端角色、
   文本、caret/anchor 选区、逐字符几何、Text 滚动（`ScrollSubstringTo`）经真实
   AT-SPI 总线验证（只读终端不经 AT-SPI 修改选区）；`Announcement` 信号经真实
-  AT-SPI 监听器验证（polite/assertive 与合并，公告不改变 World seq）。
+  AT-SPI 监听器验证（polite/assertive 与合并，公告不改变 World seq）；窗口节点在
+  聚焦时带 AT-SPI `active` 状态（供 Orca 识别活动窗口），已被 Orca 51.2 端到端
+  验证（见 [docs/A11Y-ORCA.md](docs/A11Y-ORCA.md)）。
 
 ## 已验证的兼容性
 
@@ -123,12 +125,17 @@
 - 外观与播报：窗口帧角点 alpha=0、内部 alpha=224（12px 圆角 + 0.88 不透明度）；
   AT-SPI 监听器收到 `hello-announce`(polite)、`Agent ran: …`(polite) 与
   `urgent`(assertive)，World seq 不变。
+- Orca 端到端朗读（2026-12-28，Orca 51.2，详见 [docs/A11Y-ORCA.md](docs/A11Y-ORCA.md)）：
+  窗口节点补 AT-SPI `active` 状态后，Orca 读出窗口标题与终端当前行；`terminal.announce`
+  polite/assertive（事件 `(1,0,…)`/`(2,0,…)`，优先级 HIGH/HIGHEST）、`terminal.run`
+  自动播报与后台 Agent 标签公告均出现在 `SPEECH OUTPUT`；连接本地 speech-dispatcher
+  后实际发送 `<speak>…</speak>` 到 TTS 层（dummy 模块，不验证音频合成）。
 - 验证方式：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI 客户端；
   窗口帧通过 LAP `render.snapshot` 获取，不依赖全屏截图。
 
 ## 尚未实现
 
-Orca 端到端朗读验证、设置/配置层（后期）、DSH/Node LAP 客户端（后期）等。
+设置/配置层（后期）、DSH/Node LAP 客户端（后期）等。
 
 ## 构建与运行
 

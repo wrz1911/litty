@@ -230,7 +230,9 @@ LAP 即 libliui Agency Protocol。
 - **默认验收**：不做任何设置也能达到全部体验；设置只能覆盖，不能替代默认。
 - **LAP 验收**：可观察、可操作、授权边界可测。
 - **无障碍验收**：AT-SPI 与 LAP 同源；屏幕阅读器（Orca）可读屏幕文本/光标/选区，
-  新输出与动作可播报。
+  新输出与动作可播报（2026-12-28 已用 Orca 51.2 做端到端验证：标题/当前行读取、
+  polite/assertive 公告、Agent 自动播报、后台标签播报进入 TTS 层；见
+  [A11Y-ORCA.md](A11Y-ORCA.md)）。
 
 ---
 
@@ -342,12 +344,16 @@ LAP 即 libliui Agency Protocol。
   Terminal 与 Agent 节点（role terminal、scroll/set_text_selection 动作）。
   长跑与资源：30s 持续输出、20 次 Agent 标签开关、双后台标签输出下 RSS 有界可回落，
   fd/线程/DRM 无增长（工具 `tools/longrun_check.py`，数据见 PERFORMANCE.md）。
+  Orca 端到端：窗口节点补 AT-SPI `active` 状态后，Orca 51.2 读出标题与终端当前行；
+  polite/assertive 公告、`terminal.run` 自动播报与后台 Agent 标签公告进入
+  `SPEECH OUTPUT`，并经本地 speech-dispatcher 发送 `<speak>…</speak>` 到 TTS 层
+  （dummy 模块，音频合成未验证；详见 A11Y-ORCA.md）。
 - **验证手段**：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI
   客户端；渲染验证用 LAP `render.snapshot` 取本窗口帧，无需全屏截图。
 - **独有差异点（当前市面终端不具备）**：Agent 直接操作 PTY（非键鼠模拟），且其输入
   回显与输出与人类输入共享同一屏幕、同一 World、同一 AT-SPI 投影；Agent 还可通过
   `terminal.session.open` 创建自己的独立 PTY 标签并按节点操作。
-- **尚未实现**：Orca 端到端朗读验证、设置/配置层（后期）、DSH/Node LAP 客户端（后期）。
+- **尚未实现**：设置/配置层（后期）、DSH/Node LAP 客户端（后期）。
 
 ---
 
