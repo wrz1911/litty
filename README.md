@@ -55,13 +55,17 @@
 - 多标签页：顶栏 tab 区显示每个终端标签（标题跟随 shell，活动标签高亮）；Ctrl+Shift+T
   新建标签（独立 shell/PTY）、Ctrl+Shift+W 关闭、Ctrl+Tab / Ctrl+PageDown 下一个、
   Ctrl+Shift+Tab / Ctrl+PageUp 上一个；点击 tab 切换；标签的 shell 退出自动关闭该标签，
-  最后一个标签退出即退出应用；LAP World 投影当前活动标签。
-- LAP（`--agency SOCKET`）：`litty.window` + `litty.terminal`（role=terminal，value/
+  最后一个标签退出即退出应用；LAP `terminal.session.open` 可由 Agent 创建独立 PTY
+  标签（可选 title/activate，返回 `litty.terminal.N` 节点 id），World 同时投影所有
+  标签的 terminal 节点。
+- LAP（`--agency SOCKET`）：`litty.window` + `litty.terminal`（以及 Agent 创建的
+  `litty.terminal.N`；role=terminal，value/
   text.rects/caret/anchor）、`scroll` 动作（`delta`/`to`/`row` 以及 AT-SPI
   的 `type`/`start`/`end`/`to_point`）、`set_text_selection` 动作（caret/anchor
   为 UTF-8 字节偏移；两个动作均带 `action_details`：说明、JSON Schema 参数与示例，
   可从 `observe.snapshot` 直接发现参数约定）、`input.inject` 键/指针/文本/IME/焦点注入、
-  `terminal.run`/`terminal.write` 直接 PTY 命令、`terminal.status`、
+  `terminal.session.open`（title/activate → 新标签与节点 id）、`terminal.run`/
+  `terminal.write` 直接 PTY 命令与 `terminal.status`（均可选 `node` 参数，默认活动标签）、
   `terminal.announce`（polite/assertive 屏幕阅读器公告，Agent 执行
   `terminal.run` 时自动 polite 播报）、`render.snapshot`（仅 litty 自己窗口帧；
   bgra8 或 PNG（`format:"png"`，经 libliui_image 服务端编码），支持 inline/artifact）。
@@ -104,6 +108,11 @@
 - 多标签页（bash 会话）：Ctrl+Shift+T 新建（新 shell 与首标签内容互不可见）、
   Ctrl+Tab 往返切换、点击 tab 切换、`exit` 自动关闭标签回到首标签、Ctrl+Shift+W
   关闭；选区 caret/anchor、滚动 offset、LAP 文本注入回归通过。
+- Agent 独立 PTY 会话：`terminal.session.open` 返回 `litty.terminal.1`；
+  `terminal.run` 按 node 分别写入两个标签、内容互不可见；`terminal.status`/选区
+  `set_text_selection`/`scroll` 均按 node 定位；`activate:false` 后台标签不改变活动
+  标签；`exit` 后节点被移除；AT-SPI 同时出现 Terminal 与 Agent 节点的 terminal
+  角色/动作。
 - 性能基线（2026-12-28，详见 [docs/PERFORMANCE.md](docs/PERFORMANCE.md)）：
   `terminal.status` 往返 ~17ms、按键回显 ~23ms、`seq` 50 万行 ~0.36s、回滚 ~11,250 行、
   长输出后 RSS 84.8MB 稳定；空闲 CPU 0.2–0.5%（无客户端）、~1.3–1.7%（Agent 连接中）。
@@ -115,7 +124,7 @@
 
 ## 尚未实现
 
-Agent 独立 PTY 会话、更长时长的性能/GPU 资源长跑验收等。
+更长时长的性能/GPU 资源长跑验收等。
 
 ## 构建与运行
 

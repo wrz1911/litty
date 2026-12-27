@@ -3,8 +3,10 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <libliui/core/error.h>
 
@@ -58,13 +60,32 @@ struct LapSelectionCommand {
     std::uint16_t end_col = 0;
 };
 
+// One terminal session as seen by the LAP World. The snapshot pointer is only
+// valid during the publish call.
+struct LapSessionView {
+    std::string node_id;
+    std::string name;
+    const Snapshot *snapshot = nullptr;
+    bool active = false;
+};
+
 // Host operations the LAP layer calls. All functions run on the application
 // thread from the host tick.
 struct LapOps {
-    std::function<void(std::string_view)> write_pty;
-    std::function<void(const LapScrollCommand &)> scroll;
-    std::function<void(const LapSelectionCommand &)> select;
-    std::function<TerminalStatus()> status;
+    // Node-addressed host operations. `node` is the World terminal node id
+    // ("litty.terminal" for the user's tab, "litty.terminal.N" for Agent tabs).
+    std::function<bool(std::string_view node, std::string_view bytes)>
+        write_pty;
+    std::function<bool(std::string_view node, const LapScrollCommand &)>
+        scroll;
+    std::function<bool(std::string_view node, const LapSelectionCommand &)>
+        select;
+    std::function<std::optional<TerminalStatus>(std::string_view node)>
+        status;
+    // Create an Agent-owned PTY tab; returns its World node id.
+    std::function<std::optional<std::string>(std::string_view title,
+                                             bool activate)>
+        open_session;
     // Runtime authorization: a client is waiting for the user's decision.
     std::function<void(const PendingAuthorization &)> authorization_requested;
     std::function<void(std::uint64_t request_id, bool allowed)>
@@ -95,10 +116,11 @@ public:
     // application thread.
     void tick();
 
-    // Publish the visible terminal surface. Cheap when nothing changed: the
-    // caller passes the snapshot it already rendered.
-    void publish(const Snapshot &snapshot, const LapGeometry &geometry,
-                 std::string_view title, bool focused);
+    // Publish every terminal tab's visible surface plus the window node. Cheap
+    // when nothing changed per node; stale terminal nodes are removed.
+    void publish(const std::vector<LapSessionView> &sessions,
+                 const LapGeometry &geometry, std::string_view title,
+                 bool focused);
 
     // Called at the end of every frame. When a LAP render.snapshot request is
     // pending, asks the window to capture the next frame (the window's own

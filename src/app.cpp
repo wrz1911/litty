@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <optional>
 #include <string>
@@ -90,6 +91,8 @@ class LittyApp;
 // One terminal tab: its PTY, terminal state machine and UI-local state.
 struct Session {
     LittyApp *owner = nullptr;
+    std::string node_id;
+    std::string label;
     std::unique_ptr<Terminal> terminal;
     std::optional<PtySession> pty;
     std::optional<EventSource> pty_watch;
@@ -133,14 +136,16 @@ private:
     [[nodiscard]] std::optional<std::pair<std::uint16_t, std::uint16_t>>
     cell_at(float x, float y) const;
     void scroll_rows(int delta_rows);
-    void apply_scroll(const LapScrollCommand &command);
-    void apply_selection(const LapSelectionCommand &command);
+    void apply_scroll(Session &session, const LapScrollCommand &command);
+    void apply_selection(Session &session,
+                         const LapSelectionCommand &command);
     void on_pty_event(Session &session, EventFlag flags);
     void on_write_timer(Session &session);
     void drain_pty(Session &session);
     void update_titles();
     void render(Canvas &canvas, Session &session, const Snapshot &snap);
-    Session *add_session(bool activate);
+    Session *add_session(bool activate, std::string node_id = {},
+                         std::string label = {});
     [[nodiscard]] bool start_shell(Session &session, std::uint16_t cols,
                                    std::uint16_t rows);
     void handle_shell_exit(Session &session);
@@ -152,6 +157,7 @@ private:
     void remove_session(Session *session);
     static void close_session_task(void *userdata);
     [[nodiscard]] Session *active_session() const;
+    [[nodiscard]] Session *find_session(std::string_view node_id) const;
     void activate_session(std::size_t index);
     void switch_tab(int direction);
     struct TabRect {
@@ -210,6 +216,7 @@ private:
     std::optional<PendingAuthorization> pending_authorization_;
     std::vector<std::unique_ptr<Session>> sessions_;
     std::size_t active_ = 0;
+    std::size_t next_terminal_number_ = 1;
 };
 
 std::uint32_t LittyApp::cell_width_px() const {
@@ -391,9 +398,35 @@ void LittyApp::on_frame(Canvas &canvas) {
         geometry.window_height = size->height;
         geometry.cols = cols_;
         geometry.rows = rows_;
-        const std::string title = session.title.empty()
-            ? std::string{"litty"} : session.title;
-        lap_->publish(snap, geometry, title, focused_);
+        std::vector<LapSessionView> views;
+        views.reserve(sessions_.size());
+        std::deque<Snapshot> other_snapshots;
+        for (std::size_t i = 0; i < sessions_.size(); ++i) {
+            Session &item = *sessions_[i];
+            if (item.terminal == nullptr) {
+                continue;
+            }
+            const Snapshot *item_snapshot = nullptr;
+            if (i == active_) {
+                item_snapshot = &snap;
+            } else {
+                other_snapshots.push_back(item.terminal->snapshot());
+                item_snapshot = &other_snapshots.back();
+            }
+            LapSessionView view;
+            view.node_id = item.node_id;
+            view.name =
+                item.label.empty() ? std::string{"Terminal"} : item.label;
+            view.snapshot = item_snapshot;
+            view.active = i == active_;
+            views.push_back(std::move(view));
+        }
+        const std::string title =
+            !session.label.empty()
+                ? session.label
+                : (session.title.empty() ? std::string{"litty"}
+                                         : session.title);
+        lap_->publish(views, geometry, title, focused_);
     }
     if (lap_) {
         lap_->capture_if_requested();
@@ -509,12 +542,12 @@ void LittyApp::scroll_rows(int delta_rows) {
     }
 }
 
-void LittyApp::apply_scroll(const LapScrollCommand &command) {
-    Session *session = active_session();
-    if (session == nullptr || session->terminal == nullptr) {
+void LittyApp::apply_scroll(Session &session,
+                            const LapScrollCommand &command) {
+    if (session.terminal == nullptr) {
         return;
     }
-    auto &terminal_ = session->terminal;
+    auto &terminal_ = session.terminal;
     switch (command.kind) {
     case LapScrollKind::delta:
         terminal_->scroll_rows(command.delta);
@@ -534,12 +567,12 @@ void LittyApp::apply_scroll(const LapScrollCommand &command) {
     }
 }
 
-void LittyApp::apply_selection(const LapSelectionCommand &command) {
-    Session *session = active_session();
-    if (session == nullptr || session->terminal == nullptr) {
+void LittyApp::apply_selection(Session &session,
+                               const LapSelectionCommand &command) {
+    if (session.terminal == nullptr) {
         return;
     }
-    auto &terminal_ = session->terminal;
+    auto &terminal_ = session.terminal;
     if (command.clear) {
         terminal_->clear_selection();
     } else {
@@ -1013,10 +1046,14 @@ void LittyApp::update_titles() {
         return;
     }
     const Session *current = active_session();
-    std::string title =
-        current != nullptr && !current->title.empty()
-            ? current->title
-            : std::string{"litty"};
+    std::string title = "litty";
+    if (current != nullptr) {
+        if (!current->label.empty()) {
+            title = current->label;
+        } else if (!current->title.empty()) {
+            title = current->title;
+        }
+    }
     if (title != window_title_) {
         window_title_ = std::move(title);
         (void)window_->set_title(window_title_);
@@ -1028,6 +1065,18 @@ Session *LittyApp::active_session() const {
         return nullptr;
     }
     return sessions_[active_].get();
+}
+
+Session *LittyApp::find_session(std::string_view node_id) const {
+    if (node_id.empty()) {
+        return nullptr;
+    }
+    for (const auto &item : sessions_) {
+        if (item->node_id == node_id) {
+            return item.get();
+        }
+    }
+    return nullptr;
 }
 
 void LittyApp::activate_session(std::size_t index) {
@@ -1098,12 +1147,21 @@ void LittyApp::remove_session(Session *session) {
     }
 }
 
-Session *LittyApp::add_session(bool activate) {
+Session *LittyApp::add_session(bool activate, std::string node_id,
+                               std::string label) {
     if (app_ == nullptr || cols_ == 0 || rows_ == 0) {
         return nullptr;
     }
     auto session = std::make_unique<Session>();
     session->owner = this;
+    if (node_id.empty()) {
+        node_id = sessions_.empty()
+                      ? std::string{"litty.terminal"}
+                      : "litty.terminal." +
+                            std::to_string(next_terminal_number_++);
+    }
+    session->node_id = std::move(node_id);
+    session->label = std::move(label);
     session->terminal = std::make_unique<Terminal>(cols_, rows_, theme_);
     if (!session->terminal->ok()) {
         fail("libghostty-vt initialization failed");
@@ -1527,7 +1585,9 @@ void LittyApp::draw_chrome(Canvas &canvas) {
         TextStyle style = title_style;
         style.color = to_color(theme_.foreground, is_active ? 0.92f : 0.62f);
         std::string label =
-            item.title.empty() ? std::string{"shell"} : item.title;
+            !item.label.empty()
+                ? item.label
+                : (item.title.empty() ? std::string{"shell"} : item.title);
         const auto measure = [&](const std::string &text) {
             const auto measured = canvas.measure_text(text, style);
             return measured ? *measured : 0.0f;
@@ -1653,22 +1713,62 @@ int LittyApp::run(const Options &options) {
 
     lap_ = std::make_unique<Lap>();
     LapOps ops;
-    ops.write_pty = [this](std::string_view bytes) {
-        if (Session *session = active_session(); session != nullptr) {
-            queue_pty_write(*session, bytes);
+    ops.write_pty = [this](std::string_view node,
+                           std::string_view bytes) -> bool {
+        Session *session = find_session(node);
+        if (session == nullptr || !session->pty) {
+            return false;
         }
+        queue_pty_write(*session, bytes);
+        return true;
     };
-    ops.scroll = [this](const LapScrollCommand &command) {
-        apply_scroll(command);
+    ops.scroll = [this](std::string_view node,
+                        const LapScrollCommand &command) -> bool {
+        Session *session = find_session(node);
+        if (session == nullptr) {
+            return false;
+        }
+        apply_scroll(*session, command);
+        return true;
     };
-    ops.select = [this](const LapSelectionCommand &command) {
-        apply_selection(command);
+    ops.select = [this](std::string_view node,
+                        const LapSelectionCommand &command) -> bool {
+        Session *session = find_session(node);
+        if (session == nullptr) {
+            return false;
+        }
+        apply_selection(*session, command);
+        return true;
     };
-    ops.status = [this] {
-        const Session *session = active_session();
-        return session != nullptr && session->terminal != nullptr
-                   ? session->terminal->status()
-                   : TerminalStatus{};
+    ops.status = [this](std::string_view node)
+        -> std::optional<TerminalStatus> {
+        Session *session = find_session(node);
+        if (session == nullptr || session->terminal == nullptr) {
+            return std::nullopt;
+        }
+        return session->terminal->status();
+    };
+    ops.open_session =
+        [this](std::string_view title, bool activate)
+            -> std::optional<std::string> {
+        if (sessions_.empty()) {
+            return std::nullopt;
+        }
+        const std::size_t number = next_terminal_number_;
+        std::string label;
+        if (title.empty()) {
+            label = "Agent " + std::to_string(number);
+        } else {
+            label.assign(title);
+        }
+        const std::string node_id =
+            "litty.terminal." + std::to_string(number);
+        Session *session = add_session(activate, node_id, label);
+        if (session == nullptr) {
+            return std::nullopt;
+        }
+        ++next_terminal_number_;
+        return node_id;
     };
     ops.authorization_requested =
         [this](const PendingAuthorization &authorization) {

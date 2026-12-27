@@ -294,9 +294,11 @@ LAP 即 libliui Agency Protocol。
 - **多标签页**：顶栏 tab 区每会话一个标签（标题跟随 shell、活动高亮、过长截断）；
   Ctrl+Shift+T 新建（独立 shell/PTY）、Ctrl+Shift+W 关闭、Ctrl+Tab/Ctrl+PageDown 与
   Ctrl+Shift+Tab/Ctrl+PageUp 切换、点击 tab 切换；各会话独立 state/PTY/写入队列，
-  shell 退出自动移除标签，最后一个标签退出则应用退出；LAP World 投影活动标签
-  （Agent 创建/寻址标签留待下一轮）。
-- **LAP World 与 Agent PTY 接口**：`--agency SOCKET`；`litty.window` + `litty.terminal`
+  shell 退出自动移除标签，最后一个标签退出则应用退出；LAP `terminal.session.open`
+  可由 Agent 创建独立 PTY 标签（title/activate，返回 `litty.terminal.N` 节点 id），
+  World 同时投影所有终端的 terminal 节点；LAP 命令/动作按 `node` 寻址（默认活动标签）。
+- **LAP World 与 Agent PTY 接口**：`--agency SOCKET`；`litty.window` +
+  `litty.terminal`（及 Agent 标签 `litty.terminal.N`）
   （role=terminal，value/text.rects/caret/anchor 来自 `libliui_agency_text_surface_*`）；
   `terminal.run` / `terminal.write` 直接写 PTY；`input.inject` 键/指针/文本/IME/焦点注入；
   `scroll` / `set_text_selection` World 动作（带 `action_details` 参数 schema
@@ -331,12 +333,16 @@ LAP 即 libliui Agency Protocol。
   PERFORMANCE.md）。
   多标签页经 LAP 注入验证（Ctrl+Shift+T 新建独立 shell、Ctrl+Tab/点击切换、
   `exit` 自动关闭、Ctrl+Shift+W 关闭；选区/滚动/文本注入回归通过）。
+  Agent 独立 PTY 会话经 LAP 验证：`terminal.session.open` 新建独立标签，按 node 分别
+  `terminal.run`（内容互不可见）、`terminal.status`、选区与 `scroll` 动作；
+  `activate:false` 后台会话不改变活动标签；`exit` 后节点移除；AT-SPI 同时出现
+  Terminal 与 Agent 节点（role terminal、scroll/set_text_selection 动作）。
 - **验证手段**：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI
   客户端；渲染验证用 LAP `render.snapshot` 取本窗口帧，无需全屏截图。
 - **独有差异点（当前市面终端不具备）**：Agent 直接操作 PTY（非键鼠模拟），且其输入
-  回显与输出与人类输入共享同一屏幕、同一 World、同一 AT-SPI 投影。
-- **尚未实现**：Agent 独立 PTY 会话（由 LAP 创建并寻址标签）、更长时长的性能/GPU
-  资源长跑验收。
+  回显与输出与人类输入共享同一屏幕、同一 World、同一 AT-SPI 投影；Agent 还可通过
+  `terminal.session.open` 创建自己的独立 PTY 标签并按节点操作。
+- **尚未实现**：更长时长的性能/GPU 资源长跑验收。
 
 ---
 
