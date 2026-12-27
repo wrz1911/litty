@@ -251,23 +251,28 @@ LAP 即 libliui Agency Protocol。
   libghostty-vt 解析/快照/键盘编码（含 Kitty 键盘协议）、固定网格渲染（颜色/粗斜/
   五种下划线/装饰/四种光标/盒线过程绘制）、标题跟随、resize、滚轮回滚
   （鼠标滚轮、Shift+PageUp/PageDown、LAP/AT-SPI `scroll` 动作）。
+- **选区与复制粘贴**：鼠标拖选、双击选词、三击选行；选区高亮；
+  Ctrl+Shift+C / Ctrl+Shift+V（bracketed paste 编码）；LAP `set_text_selection`
+  动作与 World caret/anchor、AT-SPI 选区读取同源。
 - **LAP World 与 Agent PTY 接口**：`--agency SOCKET`；`litty.window` + `litty.terminal`
   （role=terminal，value/text.rects/caret/anchor 来自 `libliui_agency_text_surface_*`）；
   `terminal.run` / `terminal.write` 直接写 PTY；`input.inject` 键注入；
-  `scroll` World 动作；`terminal.status`（滚动条/光标/活动屏幕/键盘模式）；
+  `scroll` / `set_text_selection` World 动作；`terminal.status`（滚动条/光标/
+  活动屏幕/键盘模式）；
   `render.snapshot`（仅本窗口帧，bgra8/artifact）。
 - **AT-SPI 同源**：host `atspi_application_name = litty`，真实总线已验证 app/window/
-  terminal 角色、文本、caret、逐字符几何与 Text 滚动（只读 terminal 接受
-  `ScrollSubstringTo`，经 World `scroll` 动作；libliui 7a5d7b6）。
+  terminal 角色、文本、caret/anchor 选区、逐字符几何与 Text 滚动（只读 terminal
+  接受 `ScrollSubstringTo`，经 World `scroll` 动作；libliui 7a5d7b6）。
 - **兼容性验证**：fish 4.9.3 + oh-my-posh 33.6.1 启动链；bash legacy 路径；
   Tab 补全、上箭头历史、Ctrl+C、标题随前台命令变化；LAP 驱动完整回路；
-  滚动深度/滚轮步长/AT-SPI 滚动方向验证。
+  滚动深度/滚轮步长/AT-SPI 滚动方向验证；选区（World/AT-SPI/高亮/鼠标/双击）与
+  Ctrl+Shift+C/V 剪贴板粘贴验证。
 - **验证手段**：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI
   客户端；渲染验证用 LAP `render.snapshot` 取本窗口帧，无需全屏截图。
 - **独有差异点（当前市面终端不具备）**：Agent 直接操作 PTY（非键鼠模拟），且其输入
   回显与输出与人类输入共享同一屏幕、同一 World、同一 AT-SPI 投影。
-- **尚未实现**：选择/复制粘贴、IME、光标闪烁、透明与背景模糊（G4 应用侧）、
-  圆角/阴影/自绘装饰、选区/复制等 World 动作、G11 播报接入、Agent 独立 PTY
+- **尚未实现**：IME、光标闪烁、透明与背景模糊（G4 应用侧）、
+  圆角/阴影/自绘装饰、G11 播报接入、Agent 独立 PTY
   会话、运行期授权审批（当前开发期静态 Grant）、PNG 渲染与性能验收。
 
 ---

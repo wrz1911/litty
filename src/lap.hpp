@@ -38,11 +38,20 @@ struct LapScrollCommand {
     std::uint64_t row = 0;
 };
 
+struct LapSelectionCommand {
+    bool clear = false;
+    std::uint16_t start_row = 0;
+    std::uint16_t start_col = 0;
+    std::uint16_t end_row = 0;
+    std::uint16_t end_col = 0;
+};
+
 // Host operations the LAP layer calls. All functions run on the application
 // thread from the host tick.
 struct LapOps {
     std::function<void(std::string_view)> write_pty;
     std::function<void(const LapScrollCommand &)> scroll;
+    std::function<void(const LapSelectionCommand &)> select;
     std::function<TerminalStatus()> status;
 };
 

@@ -43,6 +43,12 @@ struct Cursor {
     std::uint8_t style = 1; // GhosttyCursorStyle: bar 0, block 1, underline 2, hollow 3
 };
 
+// One row-local inclusive selected cell range (render state selection).
+struct SelectionRange {
+    std::uint16_t start = 0;
+    std::uint16_t end = 0;
+};
+
 struct Snapshot {
     std::uint16_t cols = 0;
     std::uint16_t rows = 0;
@@ -53,6 +59,8 @@ struct Snapshot {
     // Per viewport row, only the cells that carry text or a non-default
     // background, ordered by column. Empty space stays out of the draw list.
     std::vector<std::vector<Cell>> lines{};
+    // Per viewport row, row-local inclusive selected cell ranges.
+    std::vector<std::vector<SelectionRange>> selections{};
 };
 
 struct KeyInput {
@@ -112,6 +120,21 @@ public:
     void scroll_to_bottom();
     void scroll_to_row(std::uint64_t row);
 
+    // Selection in viewport cell coordinates, inclusive at both ends.
+    [[nodiscard]] bool has_selection() const;
+    void clear_selection();
+    [[nodiscard]] bool select_range(std::uint16_t start_row,
+                                    std::uint16_t start_col,
+                                    std::uint16_t end_row,
+                                    std::uint16_t end_col);
+    [[nodiscard]] bool select_word_at(std::uint16_t row, std::uint16_t column);
+    [[nodiscard]] bool select_line_at(std::uint16_t row, std::uint16_t column);
+    // Plain text of the active selection, in Ghostty's clipboard form.
+    [[nodiscard]] std::string selected_text();
+    // Encode pasted text per the terminal's bracketed-paste mode and send it
+    // through the write-back callback (unsafe control bytes are stripped).
+    [[nodiscard]] bool paste(std::string_view text);
+
     // Bytes the terminal wants to send back to the PTY (DA/DSR replies,
     // in-band size reports, ...). Called synchronously during write().
     void set_write_pty(std::function<void(std::string_view)> callback);
@@ -126,6 +149,7 @@ private:
     GhosttyRenderStateRowCells row_cells_ = nullptr;
     GhosttyKeyEncoder encoder_ = nullptr;
     GhosttyKeyEvent key_event_ = nullptr;
+    GhosttyFormatter formatter_ = nullptr;
     Theme theme_{};
     std::function<void(std::string_view)> write_pty_{};
     std::vector<std::uint8_t> text_buffer_{};

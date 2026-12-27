@@ -437,6 +437,75 @@ void test_scrollback_and_status() {
     CHECK(fresh_status.scrollbar_total == 4);
 }
 
+void test_selection_and_paste() {
+    const litty::Theme theme = litty::default_theme();
+    litty::Terminal terminal(10, 4, theme);
+    terminal.write("abcdef\r\nghij\r\nklm");
+
+    CHECK(terminal.select_range(0, 0, 0, 2));
+    CHECK(terminal.has_selection());
+    CHECK(terminal.selected_text() == "abc");
+    litty::Snapshot snap = terminal.snapshot();
+    CHECK(snap.selections.size() == snap.rows);
+    CHECK(snap.selections[0].size() == 1);
+    if (!snap.selections[0].empty()) {
+        CHECK(snap.selections[0][0].start == 0);
+        CHECK(snap.selections[0][0].end == 2);
+    }
+    CHECK(snap.selections[1].empty());
+
+    // Multi-line selection includes the newline and the end cell.
+    CHECK(terminal.select_range(0, 0, 1, 2));
+    CHECK(terminal.selected_text() == "abcdef\nghi");
+    snap = terminal.snapshot();
+    if (!snap.selections[0].empty()) {
+        CHECK(snap.selections[0][0].start == 0);
+        CHECK(snap.selections[0][0].end == 9);
+    }
+    CHECK(snap.selections[1].size() == 1);
+    if (!snap.selections[1].empty()) {
+        CHECK(snap.selections[1][0].start == 0);
+        CHECK(snap.selections[1][0].end == 2);
+    }
+
+    // A reversed drag selects the same content.
+    CHECK(terminal.select_range(1, 1, 0, 0));
+    CHECK(terminal.selected_text() == "abcdef\ngh");
+
+    terminal.clear_selection();
+    CHECK(!terminal.has_selection());
+    CHECK(terminal.selected_text().empty());
+    snap = terminal.snapshot();
+    CHECK(snap.selections[0].empty());
+    CHECK(snap.selections[1].empty());
+
+    CHECK(terminal.select_word_at(0, 2));
+    CHECK(terminal.selected_text() == "abcdef");
+    terminal.clear_selection();
+    CHECK(terminal.select_line_at(1, 0));
+    CHECK(terminal.selected_text() == "ghij");
+
+    CHECK(!terminal.select_range(0, 0, 0, 10));
+    CHECK(!terminal.select_range(0, 0, 4, 0));
+    terminal.clear_selection();
+
+    std::string written;
+    terminal.set_write_pty(
+        [&](std::string_view bytes) { written.append(bytes); });
+    CHECK(terminal.paste("one\ntwo"));
+    CHECK(written == "one\rtwo");
+    written.clear();
+    terminal.write("\x1b[?2004h");
+    CHECK(terminal.paste("x\ny"));
+    CHECK(written == "\x1b[200~x\ny\x1b[201~");
+    written.clear();
+    terminal.write("\x1b[?2004l");
+    CHECK(terminal.paste(std::string_view("a\x1b", 2)));
+    CHECK(written == "a ");
+    written.clear();
+    CHECK(!terminal.paste(""));
+}
+
 } // namespace
 
 int main() {
@@ -453,6 +522,7 @@ int main() {
     test_keysyms();
     test_key_encoding();
     test_scrollback_and_status();
+    test_selection_and_paste();
     if (failures == 0) {
         std::printf("litty.terminal: all checks passed\n");
         return 0;

@@ -44,6 +44,7 @@ using libliui::core::Color;
 using libliui::core::EventFlag;
 using libliui::core::EventSource;
 using libliui::core::KeyEvent;
+using libliui::core::PasteEvent;
 using libliui::core::PointerEvent;
 using libliui::core::Rect;
 using libliui::core::TextStyle;
@@ -88,8 +89,14 @@ private:
     void on_frame(Canvas &canvas);
     void on_key(const KeyEvent &event);
     void on_pointer(const PointerEvent &event);
+    void on_paste(const PasteEvent &event);
+    void copy_selection();
+    void request_paste();
+    [[nodiscard]] std::optional<std::pair<std::uint16_t, std::uint16_t>>
+    cell_at(float x, float y) const;
     void scroll_rows(int delta_rows);
     void apply_scroll(const LapScrollCommand &command);
+    void apply_selection(const LapSelectionCommand &command);
     void on_pty_event(EventFlag flags);
     void on_write_timer();
     void drain_pty();
@@ -144,6 +151,9 @@ private:
     float origin_y_ = 0.0f;
     float scale_ = 1.0f;
     float scroll_accum_ = 0.0f;
+    bool selecting_ = false;
+    std::uint16_t select_anchor_row_ = 0;
+    std::uint16_t select_anchor_col_ = 0;
     std::string last_title_;
 };
 
@@ -273,15 +283,34 @@ void LittyApp::on_key(const KeyEvent &event) {
     if (terminal_ == nullptr) {
         return;
     }
+    const bool shift = (event.mods & libliui::core::modifier_shift) != 0;
+    const bool ctrl = (event.mods & libliui::core::modifier_ctrl) != 0;
+    const bool alt = (event.mods & libliui::core::modifier_alt) != 0;
+    const bool super = (event.mods & libliui::core::modifier_super) != 0;
+    // Terminal copy/paste shortcuts.
+    if (event.pressed && ctrl && shift && !alt && !super) {
+        if (event.keysym == XKB_KEY_C || event.keysym == XKB_KEY_c) {
+            copy_selection();
+            return;
+        }
+        if (event.keysym == XKB_KEY_V || event.keysym == XKB_KEY_v) {
+            request_paste();
+            return;
+        }
+    }
     // Scrollback keys follow the common terminal convention:
     // Shift+PageUp/PageDown scroll the viewport instead of reaching the shell.
-    if (event.pressed &&
-        (event.mods & libliui::core::modifier_shift) != 0 &&
-        (event.mods & libliui::core::modifier_ctrl) == 0 &&
+    if (event.pressed && shift && !ctrl &&
         (event.keysym == XKB_KEY_Prior || event.keysym == XKB_KEY_Next)) {
         const int page = std::max(1, static_cast<int>(rows_) - 1);
         scroll_rows(event.keysym == XKB_KEY_Prior ? -page : page);
         return;
+    }
+    if (event.pressed && terminal_->has_selection()) {
+        terminal_->clear_selection();
+        if (window_) {
+            (void)window_->request_frame();
+        }
     }
     const auto bytes = terminal_->encode_key(KeyInput{
         .keysym = event.keysym,
@@ -329,22 +358,120 @@ void LittyApp::apply_scroll(const LapScrollCommand &command) {
     }
 }
 
+void LittyApp::apply_selection(const LapSelectionCommand &command) {
+    if (terminal_ == nullptr) {
+        return;
+    }
+    if (command.clear) {
+        terminal_->clear_selection();
+    } else {
+        (void)terminal_->select_range(command.start_row, command.start_col,
+                                      command.end_row, command.end_col);
+    }
+    if (window_) {
+        (void)window_->request_frame();
+    }
+}
+
 void LittyApp::on_pointer(const PointerEvent &event) {
-    if (event.type != libliui::core::PointerEventType::scroll ||
-        terminal_ == nullptr) {
+    if (terminal_ == nullptr) {
         return;
     }
-    // libliui reports a wheel notch as 48 logical pixels; 16 pixels per row
-    // makes one notch scroll three rows, and fractional touchpad deltas
-    // accumulate. Positive scroll_y is downward (newer content), the same
-    // sign as the ghostty viewport delta.
-    scroll_accum_ += event.scroll_y;
-    const int rows = static_cast<int>(scroll_accum_ / 16.0f);
-    if (rows == 0) {
+    if (event.type == libliui::core::PointerEventType::scroll) {
+        // libliui reports a wheel notch as 48 logical pixels; 16 pixels per
+        // row makes one notch scroll three rows, and fractional touchpad
+        // deltas accumulate. Positive scroll_y is downward (newer content),
+        // the same sign as the ghostty viewport delta.
+        scroll_accum_ += event.scroll_y;
+        const int rows = static_cast<int>(scroll_accum_ / 16.0f);
+        if (rows == 0) {
+            return;
+        }
+        scroll_accum_ -= static_cast<float>(rows * 16);
+        scroll_rows(rows);
         return;
     }
-    scroll_accum_ -= static_cast<float>(rows * 16);
-    scroll_rows(rows);
+    const auto cell = cell_at(event.x, event.y);
+    if (!cell) {
+        return;
+    }
+    const std::uint16_t row = cell->first;
+    const std::uint16_t column = cell->second;
+    if (event.type == libliui::core::PointerEventType::press &&
+        event.button == libliui::core::PointerButton::left) {
+        if (event.click_count >= 3) {
+            selecting_ = false;
+            (void)terminal_->select_line_at(row, column);
+        } else if (event.click_count == 2) {
+            selecting_ = false;
+            (void)terminal_->select_word_at(row, column);
+        } else {
+            selecting_ = true;
+            select_anchor_row_ = row;
+            select_anchor_col_ = column;
+            (void)terminal_->select_range(row, column, row, column);
+        }
+        if (window_) {
+            (void)window_->request_frame();
+        }
+    } else if (event.type == libliui::core::PointerEventType::move) {
+        if (selecting_) {
+            (void)terminal_->select_range(select_anchor_row_,
+                                          select_anchor_col_, row, column);
+            if (window_) {
+                (void)window_->request_frame();
+            }
+        }
+    } else if (event.type == libliui::core::PointerEventType::release &&
+               event.button == libliui::core::PointerButton::left &&
+               selecting_) {
+        selecting_ = false;
+        if (window_) {
+            (void)window_->request_frame();
+        }
+    }
+}
+
+std::optional<std::pair<std::uint16_t, std::uint16_t>> LittyApp::cell_at(
+    float x, float y) const {
+    if (terminal_ == nullptr || cell_width_ <= 0.0f || cell_height_ <= 0.0f) {
+        return std::nullopt;
+    }
+    const int column =
+        static_cast<int>(std::floor((x - origin_x_) / cell_width_));
+    const int row =
+        static_cast<int>(std::floor((y - origin_y_) / cell_height_));
+    if (column < 0 || row < 0 || column >= cols_ || row >= rows_) {
+        return std::nullopt;
+    }
+    return std::pair<std::uint16_t, std::uint16_t>{
+        static_cast<std::uint16_t>(row), static_cast<std::uint16_t>(column)};
+}
+
+void LittyApp::copy_selection() {
+    if (terminal_ == nullptr || window_ == nullptr) {
+        return;
+    }
+    const std::string text = terminal_->selected_text();
+    if (text.empty()) {
+        return;
+    }
+    (void)window_->copy_text(text);
+}
+
+void LittyApp::request_paste() {
+    if (window_ != nullptr) {
+        (void)window_->request_paste_text();
+    }
+}
+
+void LittyApp::on_paste(const PasteEvent &event) {
+    if (terminal_ == nullptr) {
+        return;
+    }
+    if (terminal_->paste(event.text) && window_) {
+        (void)window_->request_frame();
+    }
 }
 
 void LittyApp::on_pty_event(EventFlag /*flags*/) {
@@ -539,6 +666,26 @@ void LittyApp::render(Canvas &canvas, const Snapshot &snap) {
         }
     }
 
+    // Selection highlight sits over cell backgrounds and under the cursor and
+    // text. Row ranges are inclusive cell columns.
+    if (!snap.selections.empty()) {
+        for (std::uint32_t row = 0;
+             row < snap.rows && row < snap.selections.size(); ++row) {
+            for (const SelectionRange &range : snap.selections[row]) {
+                if (range.end < range.start) {
+                    continue;
+                }
+                const float x = origin_x_ + range.start * cell_width_;
+                const float y = origin_y_ + row * cell_height_;
+                const float width =
+                    (static_cast<float>(range.end - range.start) + 1.0f) *
+                    cell_width_;
+                (void)canvas.fill_rect(Rect{x, y, width, cell_height_},
+                                       to_color(theme_.selection));
+            }
+        }
+    }
+
     const Cursor &cursor = snap.cursor;
     const bool show_cursor = cursor.visible && cursor.column < snap.cols &&
                              cursor.row < snap.rows;
@@ -667,6 +814,7 @@ int LittyApp::run(const Options &options) {
     callbacks.pointer = [this](const PointerEvent &event) {
         on_pointer(event);
     };
+    callbacks.paste = [this](const PasteEvent &event) { on_paste(event); };
     callbacks.focus = [this](bool focused) {
         focused_ = focused;
         if (window_) {
@@ -690,6 +838,9 @@ int LittyApp::run(const Options &options) {
     ops.write_pty = [this](std::string_view bytes) { queue_pty_write(bytes); };
     ops.scroll = [this](const LapScrollCommand &command) {
         apply_scroll(command);
+    };
+    ops.select = [this](const LapSelectionCommand &command) {
+        apply_selection(command);
     };
     ops.status = [this] {
         return terminal_ ? terminal_->status() : TerminalStatus{};

@@ -26,31 +26,95 @@ namespace {
 
 constexpr const char *kWindowNode = "litty.window";
 constexpr const char *kTerminalNode = "litty.terminal";
-const char *const kTerminalActions[] = {"scroll"};
+const char *const kTerminalActions[] = {"scroll", "set_text_selection"};
 
-// Build the projected value exactly as the text-surface contract defines it:
-// cells in column order, gaps as spaces, trailing blanks omitted, lines joined
-// with '\n' and no trailing newline. Only visible cells are exposed (hidden
-// text, for example a password, must not leak to agents or screen readers).
-std::string build_value(const Snapshot &snap) {
+struct CodePointPos {
+    std::uint16_t line = 0;
+    std::uint16_t column = 0;
+    std::uint16_t span = 0;
+};
+
+struct BuiltValue {
     std::string value;
-    for (std::uint32_t row = 0; row < snap.rows; ++row) {
-        if (row != 0) {
-            value.push_back('\n');
+    std::vector<CodePointPos> positions; // one per codepoint of value
+    CodePointPos end_position{};         // byte-after-value position
+};
+
+std::size_t utf8_length(unsigned char lead) {
+    if (lead < 0x80) {
+        return 1;
+    }
+    if ((lead & 0xe0) == 0xc0) {
+        return 2;
+    }
+    if ((lead & 0xf0) == 0xe0) {
+        return 3;
+    }
+    if ((lead & 0xf8) == 0xf0) {
+        return 4;
+    }
+    return 1;
+}
+
+// Build the projected value exactly as the text-surface contract defines it
+// (cells in column order, gaps as spaces, trailing blanks omitted, lines
+// joined with '\n') and remember the grid position of every codepoint so
+// byte-offset selection requests map back to cells. Only visible cells are
+// exposed: hidden text must not leak to agents or screen readers.
+BuiltValue build_value(const Snapshot &snap) {
+    BuiltValue out;
+    const auto append_cluster = [&out](std::string_view text,
+                                       const CodePointPos &position) {
+        out.value.append(text);
+        std::size_t index = 0;
+        while (index < text.size()) {
+            const std::size_t len =
+                utf8_length(static_cast<unsigned char>(text[index]));
+            index += std::min(len, text.size() - index);
+            out.positions.push_back(position);
         }
+    };
+    for (std::uint32_t row = 0; row < snap.rows; ++row) {
         std::uint32_t next = 0;
         for (const Cell &cell : snap.lines[row]) {
             if (cell.text.empty() || cell.style.invisible) {
                 continue;
             }
-            if (cell.column > next) {
-                value.append(cell.column - next, ' ');
+            for (std::uint32_t column = next; column < cell.column; ++column) {
+                out.value.push_back(' ');
+                out.positions.push_back(CodePointPos{
+                    static_cast<std::uint16_t>(row),
+                    static_cast<std::uint16_t>(column), 1});
             }
-            value.append(cell.text);
+            append_cluster(
+                cell.text,
+                CodePointPos{static_cast<std::uint16_t>(row), cell.column,
+                             cell.span});
             next = static_cast<std::uint32_t>(cell.column) + cell.span;
         }
+        const CodePointPos line_end{static_cast<std::uint16_t>(row),
+                                    static_cast<std::uint16_t>(next), 0};
+        if (row + 1 < snap.rows) {
+            out.value.push_back('\n');
+            out.positions.push_back(line_end);
+        } else {
+            out.end_position = line_end;
+        }
     }
-    return value;
+    return out;
+}
+
+std::size_t codepoint_index_at(std::string_view value,
+                               std::uint64_t offset) {
+    std::size_t index = 0;
+    std::size_t position = 0;
+    while (position < value.size() && position < offset) {
+        position += std::min(
+            utf8_length(static_cast<unsigned char>(value[position])),
+            value.size() - position);
+        ++index;
+    }
+    return index;
 }
 
 std::string encode_base64(const std::uint8_t *data, std::size_t size) {
@@ -95,6 +159,8 @@ struct Lap::Impl {
     libliui::core::Window *window = nullptr;
     LapOps ops;
     std::string last_value;
+    std::vector<CodePointPos> last_positions;
+    CodePointPos last_end_position{};
     LapGeometry last_geometry;
     std::uint64_t command_route = 0;
     std::vector<std::uint8_t> frame;
@@ -486,17 +552,90 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_action(void *userdata,
         args_json == nullptr) {
         return LIBLIUI_RESULT_INVALID_ARGUMENT;
     }
-    if (std::strcmp(node, "litty.terminal") != 0 ||
-        std::strcmp(action, "scroll") != 0) {
+    if (std::strcmp(node, "litty.terminal") != 0) {
         return LIBLIUI_RESULT_UNSUPPORTED;
     }
-    if (!self->ops.scroll) {
+    const bool is_scroll = std::strcmp(action, "scroll") == 0;
+    const bool is_select =
+        std::strcmp(action, "set_text_selection") == 0;
+    if (!is_scroll && !is_select) {
+        return LIBLIUI_RESULT_UNSUPPORTED;
+    }
+    if (is_scroll && !self->ops.scroll) {
+        return LIBLIUI_RESULT_UNSUPPORTED;
+    }
+    if (is_select && !self->ops.select) {
         return LIBLIUI_RESULT_UNSUPPORTED;
     }
     try {
         const auto args = nlohmann::json::parse(args_json);
         if (!args.is_object()) {
             return LIBLIUI_RESULT_INVALID_ARGUMENT;
+        }
+        if (is_select) {
+            if (!args.contains("caret") || !args.contains("anchor") ||
+                !args["caret"].is_number() || !args["anchor"].is_number()) {
+                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            }
+            const auto anchor_raw = args["anchor"].get<std::int64_t>();
+            const auto caret_raw = args["caret"].get<std::int64_t>();
+            if (anchor_raw < 0 || caret_raw < 0) {
+                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            }
+            const std::uint64_t start = static_cast<std::uint64_t>(
+                std::min(anchor_raw, caret_raw));
+            const std::uint64_t end = static_cast<std::uint64_t>(
+                std::max(anchor_raw, caret_raw));
+            if (start > self->last_value.size() ||
+                end > self->last_value.size()) {
+                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            }
+            if (start == end) {
+                LapSelectionCommand command{};
+                command.clear = true;
+                self->ops.select(command);
+                return LIBLIUI_RESULT_OK;
+            }
+            const auto on_boundary = [self](std::uint64_t offset) {
+                return offset >= self->last_value.size() ||
+                       (static_cast<unsigned char>(self->last_value[offset]) &
+                        0xc0) != 0x80;
+            };
+            if (!on_boundary(start) || !on_boundary(end)) {
+                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            }
+            const std::size_t start_index =
+                codepoint_index_at(self->last_value, start);
+            const std::size_t end_index =
+                codepoint_index_at(self->last_value, end);
+            if (start_index >= self->last_positions.size() ||
+                end_index == 0 ||
+                end_index - 1 >= self->last_positions.size()) {
+                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            }
+            const CodePointPos &start_pos = self->last_positions[start_index];
+            const CodePointPos &end_pos =
+                self->last_positions[end_index - 1];
+            LapSelectionCommand command{};
+            command.clear = false;
+            command.start_row = start_pos.line;
+            command.start_col = start_pos.column;
+            command.end_row = end_pos.line;
+            command.end_col = static_cast<std::uint16_t>(
+                end_pos.span > 0
+                    ? static_cast<std::uint32_t>(end_pos.column) +
+                          end_pos.span - 1u
+                    : end_pos.column);
+            if (self->last_geometry.cols > 0) {
+                const int max_col =
+                    static_cast<int>(self->last_geometry.cols) - 1;
+                command.start_col = static_cast<std::uint16_t>(
+                    std::min<int>(command.start_col, max_col));
+                command.end_col = static_cast<std::uint16_t>(
+                    std::min<int>(command.end_col, max_col));
+            }
+            self->ops.select(command);
+            return LIBLIUI_RESULT_OK;
         }
         if (args.empty()) {
             // AT-SPI DoAction on the action node carries no arguments.
@@ -844,7 +983,7 @@ void Lap::publish(const Snapshot &snap, const LapGeometry &geometry,
     surface.name = "Terminal";
     surface.description = "Visible terminal screen";
     surface.actions = kTerminalActions;
-    surface.action_count = 1;
+    surface.action_count = 2;
     surface.bounds[0] = geometry.origin_x;
     surface.bounds[1] = geometry.origin_y;
     surface.bounds[2] = geometry.cols * geometry.cell_width;
@@ -859,6 +998,7 @@ void Lap::publish(const Snapshot &snap, const LapGeometry &geometry,
     }
 
     std::uint64_t caret = value_length;
+    std::uint64_t anchor = value_length;
     if (snap.cursor.in_viewport && snap.cursor.row < snap.rows &&
         snap.cursor.column < snap.cols) {
         std::uint32_t offset = 0;
@@ -866,20 +1006,58 @@ void Lap::publish(const Snapshot &snap, const LapGeometry &geometry,
                 &surface, snap.cursor.row, snap.cursor.column, &offset) ==
             LIBLIUI_RESULT_OK) {
             caret = offset;
+            anchor = offset;
+        }
+    }
+    // An active selection is expressed as caret=end, anchor=start byte
+    // offsets (the World/AT-SPI text conventions).
+    int first_selected_row = -1;
+    int last_selected_row = -1;
+    for (std::uint32_t row = 0;
+         row < snap.rows && row < snap.selections.size(); ++row) {
+        if (!snap.selections[row].empty()) {
+            if (first_selected_row < 0) {
+                first_selected_row = static_cast<int>(row);
+            }
+            last_selected_row = static_cast<int>(row);
+        }
+    }
+    if (first_selected_row >= 0) {
+        const SelectionRange &first =
+            snap.selections[static_cast<std::size_t>(first_selected_row)]
+                .front();
+        const SelectionRange &last =
+            snap.selections[static_cast<std::size_t>(last_selected_row)]
+                .back();
+        std::uint32_t start_offset = 0;
+        std::uint32_t end_offset = 0;
+        if (libliui_agency_text_surface_offset(
+                &surface, static_cast<std::uint32_t>(first_selected_row),
+                first.start, &start_offset) == LIBLIUI_RESULT_OK &&
+            libliui_agency_text_surface_offset(
+                &surface, static_cast<std::uint32_t>(last_selected_row),
+                static_cast<std::uint32_t>(last.end) + 1u, &end_offset) ==
+                LIBLIUI_RESULT_OK) {
+            anchor = start_offset;
+            caret = end_offset;
         }
     }
     surface.caret = caret;
-    surface.anchor = caret;
+    surface.anchor = anchor;
 
     // Only rebuild the node when the projected content or geometry changed.
-    const std::string value = build_value(snap);
-    impl.last_value = value;
+    const BuiltValue built = build_value(snap);
+    const std::string &value = built.value;
+    impl.last_value = built.value;
+    impl.last_positions = built.positions;
+    impl.last_end_position = built.end_position;
     impl.last_geometry = geometry;
     std::string signature = value;
     signature += "\n#title=";
     signature += window_name;
     signature += focused ? "\n#focus=1" : "\n#focus=0";
     signature += "\n#caret=" + std::to_string(caret);
+    signature += "\n#anchor=" + std::to_string(anchor);
     signature += "\n#cells=" + std::to_string(geometry.cols) + "x" +
                  std::to_string(geometry.rows);
     signature += "\n#window=" + std::to_string(geometry.window_width) + "x" +

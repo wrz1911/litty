@@ -121,9 +121,18 @@ Terminal::Terminal(std::uint16_t cols, std::uint16_t rows, const Theme &theme)
         return;
     }
     key_event_ = event;
+
+    GhosttyFormatter formatter = nullptr;
+    if (ghostty_formatter_terminal_new(nullptr, &formatter, terminal_) ==
+        GHOSTTY_SUCCESS) {
+        formatter_ = formatter;
+    }
 }
 
 Terminal::~Terminal() {
+    if (formatter_ != nullptr) {
+        ghostty_formatter_free(formatter_);
+    }
     if (key_event_ != nullptr) {
         ghostty_key_event_free(key_event_);
     }
@@ -225,6 +234,7 @@ Snapshot Terminal::snapshot() {
     snap.cursor_color =
         colors.cursor_has_value ? to_rgb(colors.cursor) : theme_.cursor;
     snap.lines.resize(rows);
+    snap.selections.resize(rows);
 
     GhosttyRenderStateCursor cursor = GHOSTTY_INIT_SIZED(GhosttyRenderStateCursor);
     if (ghostty_render_state_get(render_state_, GHOSTTY_RENDER_STATE_DATA_CURSOR,
@@ -256,6 +266,14 @@ Snapshot Terminal::snapshot() {
                                          GHOSTTY_RENDER_STATE_ROW_DATA_CELLS,
                                          &row_cells_) != GHOSTTY_SUCCESS) {
             continue;
+        }
+        GhosttyRenderStateRowSelection selection =
+            GHOSTTY_INIT_SIZED(GhosttyRenderStateRowSelection);
+        if (ghostty_render_state_row_get(
+                row_iterator_, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION,
+                &selection) == GHOSTTY_SUCCESS) {
+            snap.selections[static_cast<std::size_t>(viewport_y)].push_back(
+                SelectionRange{selection.start_x, selection.end_x});
         }
         auto &line = snap.lines[static_cast<std::size_t>(viewport_y)];
         std::uint16_t column = 0;
@@ -532,6 +550,180 @@ void Terminal::scroll_to_row(std::uint64_t row) {
     behavior.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW;
     behavior.value.row = static_cast<std::size_t>(row);
     (void)ghostty_terminal_scroll_viewport(terminal_, behavior);
+}
+
+namespace {
+
+bool viewport_ref(GhosttyTerminal terminal, std::uint16_t row,
+                  std::uint16_t column, GhosttyGridRef &out) {
+    GhosttyPoint point{};
+    point.tag = GHOSTTY_POINT_TAG_VIEWPORT;
+    point.value.coordinate.x = column;
+    point.value.coordinate.y = row;
+    return ghostty_terminal_grid_ref(terminal, point, &out) == GHOSTTY_SUCCESS;
+}
+
+} // namespace
+
+bool Terminal::has_selection() const {
+    if (!ok()) {
+        return false;
+    }
+    GhosttySelection selection{};
+    return ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SELECTION,
+                                &selection) == GHOSTTY_SUCCESS;
+}
+
+void Terminal::clear_selection() {
+    if (!ok()) {
+        return;
+    }
+    (void)ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION,
+                               nullptr);
+}
+
+bool Terminal::select_range(std::uint16_t start_row, std::uint16_t start_col,
+                            std::uint16_t end_row, std::uint16_t end_col) {
+    if (!ok()) {
+        return false;
+    }
+    std::uint16_t cols = 0;
+    std::uint16_t rows = 0;
+    ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_COLS, &cols);
+    ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_ROWS, &rows);
+    if (start_row >= rows || end_row >= rows || start_col >= cols ||
+        end_col >= cols) {
+        return false;
+    }
+    GhosttyGridRef start{};
+    GhosttyGridRef end{};
+    if (!viewport_ref(terminal_, start_row, start_col, start) ||
+        !viewport_ref(terminal_, end_row, end_col, end)) {
+        return false;
+    }
+    GhosttySelection selection{};
+    selection.start = start;
+    selection.end = end;
+    selection.rectangle = false;
+    return ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION,
+                                &selection) == GHOSTTY_SUCCESS;
+}
+
+bool Terminal::select_word_at(std::uint16_t row, std::uint16_t column) {
+    if (!ok()) {
+        return false;
+    }
+    GhosttyGridRef reference{};
+    if (!viewport_ref(terminal_, row, column, reference)) {
+        return false;
+    }
+    GhosttyTerminalSelectWordOptions options =
+        GHOSTTY_INIT_SIZED(GhosttyTerminalSelectWordOptions);
+    options.ref = reference;
+    GhosttySelection selection{};
+    if (ghostty_terminal_select_word(terminal_, &options, &selection) !=
+        GHOSTTY_SUCCESS) {
+        return false;
+    }
+    return ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION,
+                                &selection) == GHOSTTY_SUCCESS;
+}
+
+bool Terminal::select_line_at(std::uint16_t row, std::uint16_t column) {
+    if (!ok()) {
+        return false;
+    }
+    GhosttyGridRef reference{};
+    if (!viewport_ref(terminal_, row, column, reference)) {
+        return false;
+    }
+    GhosttyTerminalSelectLineOptions options =
+        GHOSTTY_INIT_SIZED(GhosttyTerminalSelectLineOptions);
+    options.ref = reference;
+    GhosttySelection selection{};
+    if (ghostty_terminal_select_line(terminal_, &options, &selection) !=
+        GHOSTTY_SUCCESS) {
+        return false;
+    }
+    return ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION,
+                                &selection) == GHOSTTY_SUCCESS;
+}
+
+std::string Terminal::selected_text() {
+    if (!ok() || formatter_ == nullptr) {
+        return {};
+    }
+    GhosttySelection selection{};
+    if (ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SELECTION,
+                             &selection) != GHOSTTY_SUCCESS) {
+        (void)ghostty_formatter_set(formatter_,
+                                    GHOSTTY_FORMATTER_OPT_SELECTION, nullptr);
+        return {};
+    }
+    GhosttyFormatterFormat emit = GHOSTTY_FORMATTER_FORMAT_PLAIN;
+    bool flag = true;
+    (void)ghostty_formatter_set(formatter_, GHOSTTY_FORMATTER_OPT_EMIT,
+                                &emit);
+    (void)ghostty_formatter_set(formatter_, GHOSTTY_FORMATTER_OPT_UNWRAP,
+                                &flag);
+    (void)ghostty_formatter_set(formatter_, GHOSTTY_FORMATTER_OPT_TRIM, &flag);
+    if (ghostty_formatter_set(formatter_, GHOSTTY_FORMATTER_OPT_SELECTION,
+                              &selection) != GHOSTTY_SUCCESS) {
+        return {};
+    }
+    std::size_t needed = 0;
+    GhosttyResult result =
+        ghostty_formatter_format_buf(formatter_, nullptr, 0, &needed);
+    if (result == GHOSTTY_SUCCESS) {
+        return {};
+    }
+    if (result != GHOSTTY_OUT_OF_SPACE) {
+        return {};
+    }
+    std::vector<std::uint8_t> buffer(needed);
+    std::size_t written = 0;
+    if (ghostty_formatter_format_buf(formatter_, buffer.data(), buffer.size(),
+                                     &written) != GHOSTTY_SUCCESS) {
+        return {};
+    }
+    return std::string(reinterpret_cast<const char *>(buffer.data()),
+                       written);
+}
+
+bool Terminal::paste(std::string_view text) {
+    if (!ok() || text.empty() || !write_pty_) {
+        return false;
+    }
+    bool bracketed = false;
+    GhosttyTerminalModeConfig mode{};
+    mode.mode = GHOSTTY_MODE_BRACKETED_PASTE;
+    mode.value = false;
+    if (ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_MODE, &mode) ==
+        GHOSTTY_SUCCESS) {
+        bracketed = mode.value;
+    }
+    std::vector<char> data(text.begin(), text.end());
+    std::size_t needed = 0;
+    GhosttyResult result = ghostty_paste_encode(
+        data.data(), data.size(), bracketed, nullptr, 0, &needed);
+    if (result == GHOSTTY_SUCCESS) {
+        return true;
+    }
+    if (result != GHOSTTY_OUT_OF_SPACE) {
+        return false;
+    }
+    std::vector<std::uint8_t> encoded(needed);
+    std::size_t written = 0;
+    result = ghostty_paste_encode(data.data(), data.size(), bracketed,
+                                  encoded.data(), encoded.size(), &written);
+    if (result != GHOSTTY_SUCCESS) {
+        return false;
+    }
+    if (written > 0) {
+        write_pty_(std::string_view{
+            reinterpret_cast<const char *>(encoded.data()), written});
+    }
+    return true;
 }
 
 } // namespace litty
