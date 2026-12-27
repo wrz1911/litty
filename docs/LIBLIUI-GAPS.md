@@ -21,7 +21,7 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 | G1 | 公开事件源（fd watch + 定时器） | P0 · 已实现 | 已公开 `application_watch_fd` / `add_timer` / `event_source_cancel`（libliui e3a6a4b） |
 | G2 | 持久 PTY 会话形态 | P0 · 已实现 | 已公开 `libliui_unix_pty_session_*` 与 `PtySession`（libliui 6f17712） |
 | G3 | 逐格文本渲染入口与逐字形度量 | P0 · 已实现 | 已公开 `draw_text_cells` 与过程绘制框线/块字符（libliui 33c503c、408c1f0） |
-| G4 | 合成器背景模糊协议 | P1 · libliui 侧已实现 | 已接入 `ext-background-effect-v1`，KWin 实测可见模糊（libliui 22793b4）；litty 已联动（窗口透明、默认背景不透明度 0.88、能力可用才生效，2026-12-27）；圆角模糊区域待做 |
+| G4 | 合成器背景模糊协议 | P1 · libliui 侧已实现 | 已接入 `ext-background-effect-v1`，KWin 实测可见模糊（libliui 22793b4）；litty 已联动（窗口透明、默认背景不透明度 0.88、能力可用才生效，2026-12-27）；圆角模糊区域已实现（libliui 821e809 `set_background_blur_radius`，2r+1 矩形近似；litty 12px/最大化等为 0；WAYLAND_DEBUG 验证 25 个矩形，2026-12-28） |
 | G5 | 文字装饰多风格与合成粗斜体 | P1 · libliui 侧已实现 | 多风格下划线 + 缺字面合成粗斜（libliui 0fec614）；litty 已映射 SGR 4:0–4:5 与粗/斜（缺面合成）并通过窗口帧验证（2026-12-27） |
 | G6 | 跟随系统深浅色（portal color-scheme） | P2 | 只读 reduced-motion / contrast |
 | G7 | 字体栅格化策略 | P2 | 固定灰度 + 1/4px 子像素；有 1–4× 超采样 |
@@ -199,8 +199,14 @@ capability 存在，`core.background_blur_wayland` 通过；WAYLAND_DEBUG 确认
 **litty 应用情况（2026-12-27）**：litty 已按自身背景不透明度联动（仅在
 `background_blur_active()` 时以 0.88 绘制背景并启用 12px 圆角；
 WAYLAND_DEBUG 确认 `set_blur_region`，窗口帧验证 alpha=224 与角点透明）。
-**仍待**：圆角/自定义模糊区域（当前 blur region 仍为整个内容矩形）、应用级
-视觉观感验收。下方保留原缺口记录作背景。
+**圆角模糊区域（2026-12-28）**：libliui `821e809` 新增
+`libliui_core_window_set_background_blur_radius(window, radius)`：0 为整内容矩形，
+>0 时以 `2*r+1` 个水平矩形（上下各 r 条 1px 条带 + 中间整宽；条带按圆方程取整左右
+inset，半径 clamp 到 `min(w,h)/2`）近似圆角区域，半径变化触发区域重建，关闭模糊时
+applied 半径归零。litty 每帧按 `window_corner_radius()`（激活模糊且非最大化/平铺/
+全屏时 12px，否则 0）设置；WAYLAND_DEBUG 验证 `set_blur_region` 使用 25 个矩形
+（上下条带 + 中间整宽），窗口帧角点 alpha 仍为 0。
+**仍待**：应用级视觉观感验收（合成器模糊的实际观感）。下方保留原缺口记录作背景。
 
 **现状**
 - 窗口支持透明清屏与预乘 alpha swapchain
@@ -501,7 +507,8 @@ politeness 且不改 World seq。**仍待**：Orca 真实朗读、LAP 订阅在�
    `terminal.announce` 与 Agent 命令播报；Orca 端到端、LAP 高频发布控制与
    大文本性能验收待 litty。
 5. **G4 背景模糊协议** —— libliui 侧已实现（libliui 22793b4）；litty 已做透明与
-   默认不透明度联动（2026-12-27，KWin 协议请求与窗口帧 alpha 验证）；圆角区域待做。
+   默认不透明度联动（2026-12-27，KWin 协议请求与窗口帧 alpha 验证）；圆角模糊区域
+   已实现（libliui 821e809；2026-12-28，WAYLAND_DEBUG 验证 25 个矩形）。
 6. **G5 装饰/合成粗斜** —— libliui 侧已实现（libliui 0fec614）；litty 已完成
    SGR 映射与窗口帧验证（2026-12-27）。**G6 color-scheme** 仍待做，中/小。
 7. **G7–G9** —— 按样张与实际需要决定。

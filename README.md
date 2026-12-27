@@ -34,7 +34,8 @@
 - 选区与复制粘贴：鼠标拖选、双击选词、三击选行；Ctrl+Shift+C 复制、
   Ctrl+Shift+V 粘贴（按终端模式做 bracketed paste 编码）；选区高亮。
 - 默认外观：窗口透明 + 合成器背景模糊（支持时默认开启，背景不透明度 0.88；
-  合成器不支持模糊时保持不透明；支持模糊时窗口背景为 12px 圆角）；
+  合成器不支持模糊时保持不透明；支持模糊时窗口背景为 12px 圆角，模糊区域也按
+  圆角裁剪（`set_background_blur_radius`，2*12+1 个矩形近似），不向透明角扩散）；
   光标闪烁（DEC 模式 12，530ms，聚焦时闪烁，按键输入重置）。
 - IME（text-input-v3）：光标矩形随终端光标更新；preedit 在光标处带下划线显示，
   commit / delete_before / delete_after 写入 PTY；LAP `input.inject` 支持 text/ime
@@ -74,7 +75,8 @@
 - 选区与剪贴板：World/AT-SPI 选区同步、鼠标拖选/双击选词、窗口帧高亮采样、
   Ctrl+Shift+C/V（配合 `wl-copy` 粘贴验证）。
 - 默认外观：`WAYLAND_DEBUG` 确认 `get_background_effect`/`set_blur_region` 请求，
-  窗口帧背景 alpha=224（0.88）；开启/关闭 DEC 模式 12 的闪烁帧差分验证。
+  窗口帧背景 alpha=224（0.88）；圆角模糊区域由 25 个矩形组成（上下各 12 条 1px
+  条带 + 中间整宽矩形），与 12px 圆角一致；开启/关闭 DEC 模式 12 的闪烁帧差分验证。
 - IME：`WAYLAND_DEBUG` 确认 `zwp_text_input_v3` enable 与 `set_cursor_rectangle`；
   LAP 注入 text/ime 验证 commit、preedit（窗口帧确认 `ni` 带下划线）、`你` 提交与
   delete_before；启用 IME 后键盘输入仍正常。
@@ -101,7 +103,7 @@
 
 ## 尚未实现
 
-圆角模糊区域、窗口阴影与装饰细化、
+窗口阴影与装饰细化、
 Agent 独立 PTY 会话、更长时长的性能/GPU 资源长跑验收等。
 
 ## 构建与运行

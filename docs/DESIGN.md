@@ -201,7 +201,10 @@ LAP 即 libliui Agency Protocol。
   4. **G4 `ext-background-effect-v1` 合成器背景模糊协议**：**libliui 侧已实现**
      （libliui 22793b4，KWin 实测可见模糊；旧的 `org_kde_kwin_blur` 自 KWin 6.7
      起已移除）；litty 已做窗口透明与默认背景不透明度 0.88 联动（2026-12-27，
-     模糊仅在合成器能力可用时生效、窗口帧 alpha 验证）；圆角区域待做（P1）。
+     模糊仅在合成器能力可用时生效、窗口帧 alpha 验证）；圆角模糊区域已实现
+     （2026-12-28 libliui 821e809 新增 `set_background_blur_radius`，用 2r+1 个矩形
+     近似圆角；litty 传 12px 圆角、最大化/平铺/全屏为 0；WAYLAND_DEBUG 验证 25 个
+     矩形随 `set_blur_region` 发出）。
   5. **G5 文字装饰多风格与合成粗斜体**：**libliui 侧已实现**（libliui 0fec614，
      五种下划线 + 缺字面合成粗斜，像素测试与样张通过）；litty 已把 VT SGR 4:0–4:5
      与 bold/italic（缺面合成）映射到这些样式，并经窗口帧验证（2026-12-27）。
@@ -260,8 +263,8 @@ LAP 即 libliui Agency Protocol。
   Ctrl+Shift+C / Ctrl+Shift+V（bracketed paste 编码）；LAP `set_text_selection`
   动作与 World caret/anchor、AT-SPI 选区读取同源。
 - **默认外观**：窗口透明 + 合成器背景模糊（支持时默认开启、背景不透明度 0.88、
-  12px 圆角；不支持模糊时保持不透明）；光标闪烁（DEC 模式 12，530ms，聚焦时
-  闪烁，输入重置）。
+  12px 圆角；模糊区域按同一圆角裁剪（libliui 模糊半径，2*12+1 矩形近似）；不支持
+  模糊时保持不透明）；光标闪烁（DEC 模式 12，530ms，聚焦时闪烁，输入重置）。
 - **IME**：text-input-v3 光标矩形跟随终端光标；preedit 在光标处带下划线显示；
   commit/delete_before/delete_after 写入 PTY；LAP `input.inject` 的 text/ime 可驱动
   同一路径。
@@ -300,7 +303,9 @@ LAP 即 libliui Agency Protocol。
   Tab 补全、上箭头历史、Ctrl+C、标题随前台命令变化；LAP 驱动完整回路；
   滚动深度/滚轮步长/AT-SPI 滚动方向验证；选区（World/AT-SPI/高亮/鼠标/双击）与
   Ctrl+Shift+C/V 剪贴板粘贴验证；透明+模糊协议请求、窗口帧背景 alpha 与光标闪烁
-  帧差分验证；`zwp_text_input_v3` 启用/光标矩形协议与 IME commit/preedit/删除验证；
+  帧差分验证；圆角模糊区域（WAYLAND_DEBUG：`set_blur_region` 的 25 个矩形、上下
+  条带 inset 与中间整宽；窗口帧角点仍透明）验证；
+  `zwp_text_input_v3` 启用/光标矩形协议与 IME commit/preedit/删除验证；
   圆角窗口帧（角点 alpha=0/内部 224）与 AT-SPI 公告（polite/assertive、不改 seq）验证。
   鼠标/焦点上报经原始模式助手与 LAP 注入验证（SGR 按下/松开、滚轮 64、Ctrl 修饰、
   Shift 旁路、`CSI O/I` 焦点事件，退出后模式复位）。
@@ -316,7 +321,7 @@ LAP 即 libliui Agency Protocol。
   客户端；渲染验证用 LAP `render.snapshot` 取本窗口帧，无需全屏截图。
 - **独有差异点（当前市面终端不具备）**：Agent 直接操作 PTY（非键鼠模拟），且其输入
   回显与输出与人类输入共享同一屏幕、同一 World、同一 AT-SPI 投影。
-- **尚未实现**：圆角模糊区域、窗口阴影与装饰细化、Agent 独立 PTY
+- **尚未实现**：窗口阴影与装饰细化、Agent 独立 PTY
   会话、更长时长的性能/GPU 资源长跑验收。
 
 ---

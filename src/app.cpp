@@ -178,6 +178,7 @@ private:
     bool maximized_ = false;
     bool fullscreen_ = false;
     bool tiled_ = false;
+    float applied_blur_radius_ = -1.0f;
     std::string agent_status_;
     bool agent_bar_visible_ = false;
     std::optional<EventSource> fast_lap_timer_;
@@ -225,6 +226,15 @@ void LittyApp::on_frame(Canvas &canvas) {
     }
     window_width_ = size->width;
     window_height_ = size->height;
+    if (window_) {
+        // Keep the compositor blur region on the same rounded rectangle the
+        // application draws (12 px unless maximized/tiled/fullscreen/opaque).
+        const float blur_radius = window_corner_radius();
+        if (blur_radius != applied_blur_radius_) {
+            (void)window_->set_background_blur_radius(blur_radius);
+            applied_blur_radius_ = blur_radius;
+        }
+    }
     // Transparent background only when the compositor actually provides
     // background blur; without blur the window stays visually opaque.
     const bool translucent = window_ && window_->background_blur_active();
