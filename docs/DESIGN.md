@@ -371,6 +371,11 @@ LAP 即 libliui Agency Protocol。
   `SettingChanged` 1/2，帧采样出现浅→深→浅（`render.snapshot` 首个抓帧可能滞后
   一帧）；无 portal 的私有会话回退深色；浅色下 LAP status/echo 回归通过；单测覆盖
   `theme_for_scheme`/运行期 `Terminal::set_theme`/SGR 调色板重新解析。
+  字体/格线与 oh-my-posh（fish 4.9.3，kushal）：1.5× 缩放下格宽 13.5 物理像素；
+  修复前每格单独绘制背景矩形在共享半像素边界双重抗锯齿，每 27px 出现浅色竖线、
+  行边缘发白；修复为背景矩形对齐物理像素后，窗口帧扫描纯色条内部 0 杂色，4 行
+  青色 + 4 行绿色 60 列纯色块内部 0 空洞，powerline 箭头与右侧 diamond 胶囊
+  颜色直接切换（属 litty 渲染问题，不是 oh-my-posh）。
 - **验证手段**：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI
   客户端；渲染验证用 LAP `render.snapshot` 取本窗口帧，无需全屏截图。
 - **独有差异点（当前市面终端不具备）**：Agent 直接操作 PTY（非键鼠模拟），且其输入

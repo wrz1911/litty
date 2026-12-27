@@ -146,6 +146,12 @@
   （`render.snapshot` 首个抓帧可能滞后一帧）；无 portal 的私有会话回退深色默认；
   浅色下 LAP `terminal.status`/echo 回归通过；单测覆盖 `theme_for_scheme`、运行期
   `Terminal::set_theme` 与 SGR 调色板重新解析。
+- 终端格背景无缝（2026-12-28，fish 4.9.3 + oh-my-posh 33.6.1 kushal 主题）：
+  1.5× 缩放下格宽 13.5 物理像素；修复前每 27px 出现一条抗锯齿浅色竖线
+  （154/181/208 列 `(126,211,251,250)`），行边缘半像素发白。根因在 litty
+  每格单独绘制背景矩形，与 oh-my-posh 无关；背景对齐物理像素后窗口帧扫描
+  纯色条内部 0 杂色，4 行青色 + 4 行绿色 60 列纯色块内部 0 空洞，powerline
+  段间箭头与右侧 diamond 胶囊颜色直接切换。
 - 验证方式：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI 客户端；
   窗口帧通过 LAP `render.snapshot` 获取，不依赖全屏截图。
 

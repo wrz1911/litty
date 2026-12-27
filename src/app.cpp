@@ -1324,16 +1324,31 @@ void LittyApp::render(Canvas &canvas, Session &session, const Snapshot &snap) {
     auto &blink_phase_ = session.blink_phase;
     auto &preedit_ = session.preedit;
     // Cell backgrounds first.
+    // Adjacent cells share one physical-pixel grid. Drawing each cell's
+    // background at an anti-aliased fractional edge (for example a 9 px cell
+    // at 1.5x = 13.5 px) double-blends the shared column/row and leaves a
+    // visible hairline in solid colour bars such as powerline prompts. Snap
+    // each background rect to physical pixels so neighbouring cells abut
+    // exactly without seams.
+    const float physical_scale = scale_ > 0.0f ? scale_ : 1.0f;
+    const auto snap_physical = [physical_scale](float logical) {
+        return std::round(logical * physical_scale) / physical_scale;
+    };
     for (std::uint32_t row = 0; row < snap.rows; ++row) {
         for (const Cell &cell : snap.lines[row]) {
             if (cell.style.bg == snap.background) {
                 continue;
             }
-            const float x = origin_x_ + cell.column * cell_width_;
-            const float y = origin_y_ + row * cell_height_;
+            const float x0 = snap_physical(
+                origin_x_ + cell.column * cell_width_);
+            const float x1 = snap_physical(
+                origin_x_ + (cell.column + cell.span) * cell_width_);
+            const float y0 = snap_physical(
+                origin_y_ + row * cell_height_);
+            const float y1 = snap_physical(
+                origin_y_ + (row + 1) * cell_height_);
             (void)canvas.fill_rect(
-                Rect{x, y, cell_width_ * cell.span, cell_height_},
-                to_color(cell.style.bg));
+                Rect{x0, y0, x1 - x0, y1 - y0}, to_color(cell.style.bg));
         }
     }
 
