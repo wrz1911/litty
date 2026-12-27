@@ -1745,6 +1745,9 @@ int LittyApp::run(const Options &options) {
         return 1;
     }
     window_ = std::make_unique<Window>(std::move(*window));
+    // Match litty.desktop (and its theme icon) for Wayland/KDE window
+    // association; libliui defaults the app id to "libliui".
+    (void)window_->set_app_id("litty");
     (void)window_->set_decoration_mode(DecorationMode::client_side);
     (void)window_->set_shadow(
         static_cast<std::uint32_t>(theme_.shadow_margin),

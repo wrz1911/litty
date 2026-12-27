@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=litty
+GenericName=Terminal
+Comment=Native Wayland/Vulkan terminal with LAP and accessibility
+Exec=/home/wrz/jing/litty/build/litty
+TryExec=/home/wrz/jing/litty/build/litty
+Icon=utilities-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=shell;console;
+StartupNotify=true
+StartupWMClass=litty

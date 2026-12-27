@@ -188,6 +188,16 @@ cmake --build build
 ctest --test-dir build               # 无窗口终端模型/输入编码测试
 ```
 
+默认以 `-march=native -O3` 编译（`CMakeLists.txt` 直接设置，默认 Release）。
+仓库根目录提供 `litty.desktop`：`Icon=utilities-terminal` 使用系统图标主题自带的
+终端图标，`StartupWMClass=litty` 与窗口 `app_id`（`litty`）匹配；安装到用户菜单：
+
+```sh
+install -Dm644 litty.desktop ~/.local/share/applications/litty.desktop
+update-desktop-database ~/.local/share/applications
+kbuildsycoca6
+```
+
 用 LAP 调试/观察（建议在带 Wayland 会话环境变量的终端里执行）：
  （`--agency` 模式下每个新连接都要审批；脚本化调试请用 `--agency-auto-allow`。）
 
