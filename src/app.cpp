@@ -1657,7 +1657,7 @@ int LittyApp::run(const Options &options) {
     // color-scheme. The light theme and Terminal::set_theme remain available
     // for a future settings layer.
 
-    constexpr std::string_view latin = "JetBrains Mono";
+    constexpr std::string_view latin = "JetBrainsMono Nerd Font Mono";
     constexpr std::string_view cjk = "Noto Sans Mono CJK SC";
     libliui_core_font_desc fonts{};
     fonts.struct_size = sizeof(fonts);
@@ -1668,8 +1668,8 @@ int LittyApp::run(const Options &options) {
     if (!app_->set_fonts(fonts)) {
         std::fprintf(
             stderr,
-            "litty: could not load JetBrains Mono / Noto Sans Mono CJK SC "
-            "(install ttf-jetbrains-mono and noto-fonts-cjk)\n");
+            "litty: could not load JetBrainsMono Nerd Font Mono / Noto Sans Mono CJK SC "
+            "(install ttf-jetbrains-mono-nerd and noto-fonts-cjk)\n");
         return 1;
     }
 

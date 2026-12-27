@@ -150,9 +150,9 @@ LAP 即 libliui Agency Protocol。
 | 主题 | 决定 |
 |---|---|
 | **最大差异** | **系统架构原生支持无障碍（AT-SPI）与 LAP，同源共 World**；渲染/读屏/Agent 共享同一语义，不各存状态 |
-| 默认字体 | **JetBrains Mono**（主）+ **Noto Sans Mono CJK SC**（中文回退）一前一后 |
-| 字体来源 | **系统包管理依赖**（Arch：`ttf-jetbrains-mono`、`noto-fonts-cjk`）；**不随应用分发字体文件** |
-| 字体行为 | 语言环境无关：英文用 JetBrains Mono，中文自动回退到 Noto；格子宽度由终端核心按 Unicode 宽度决定（中文占 2 格并居中） |
+| 默认字体 | **JetBrainsMono Nerd Font Mono**（JetBrains Mono 的 Nerd 字形版，主；与 JetBrains Mono 同度量）+ **Noto Sans Mono CJK SC**（中文回退）一前一后 |
+| 字体来源 | **系统包管理依赖**（Arch：`ttf-jetbrains-mono-nerd`、`noto-fonts-cjk`）；**不随应用分发字体文件** |
+| 字体行为 | 语言环境无关：英文用 JetBrainsMono Nerd Font Mono，中文自动回退到 Noto；Nerd/powerline 字形（U+E0B0/U+E0B6/U+E0B4 等）由 Nerd 字体提供；格子宽度由终端核心按 Unicode 宽度决定（中文占 2 格并居中） |
 | 平台 | **Wayland only + Vulkan only**（libliui 基线，无 X11/OpenGL 回退） |
 | VT 内核 | **`libghostty-vt`**（系统包直接依赖；解析/状态机/输入编码等细节不重复开发） |
 | 配置 | **初期零配置**（默认值即完整体验）；可选设置覆盖作为**后期能力**，初期不实现；无首次向导 |
@@ -279,6 +279,10 @@ LAP 即 libliui Agency Protocol。
   调色板）、`theme_for_scheme` 与 `Terminal::set_theme`（运行期重设前景/背景/
   光标/调色板，保留会话/回滚与布局，SGR 颜色按新调色板重新解析）仍保留，供后期
   设置层使用；当前无设置入口，也不自动切换。
+- **Nerd 字形与胶囊端帽**：默认拉丁字体为 JetBrainsMono Nerd Font Mono（与
+  JetBrains Mono 度量一致，行列仍 25）；U+E0B6/E0B4 由 Nerd 字形提供，避免回退到
+  Adwaita Mono 时端帽高度不足造成右侧胶囊的台阶/拼接痕迹（本地 kushal 主题：
+  成功且瞬时完成隐藏右侧块、失败红色 ✗ 胶囊、耗时 ≥500ms 灰色时间胶囊）。
 - **IME**：text-input-v3 光标矩形跟随终端光标；preedit 在光标处带下划线显示；
   commit/delete_before/delete_after 写入 PTY；LAP `input.inject` 的 text/ime 可驱动
   同一路径。

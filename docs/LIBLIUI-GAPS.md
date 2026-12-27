@@ -491,7 +491,7 @@ litty docs/PERFORMANCE.md。
 ## 明确不补 / 已决定不做
 
 - **字体文件加载 API**（`FcConfigAppFontAdd*`）：已决定依赖系统字体包
-  （Arch：`ttf-jetbrains-mono`、`noto-fonts-cjk`），不随应用分发字体；不补。
+  （Arch：`ttf-jetbrains-mono-nerd`、`noto-fonts-cjk`），不随应用分发字体；不补。
 - **PipeWire 默认依赖**：不进终端默认依赖；libliui 的 media 模块是可选且默认 OFF。
   可听提示音/内嵌媒体以后若需要再议。
 - **systemd 单元 / per-window scope / journald 记录终端内容**：不做。

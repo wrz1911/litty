@@ -16,7 +16,8 @@
 
 ## 目前已实现
 
-- Wayland + Vulkan 窗口（libliui core），默认字体 JetBrains Mono + Noto Sans Mono CJK SC。
+- Wayland + Vulkan 窗口（libliui core），默认字体 JetBrainsMono Nerd Font Mono（与
+  JetBrains Mono 同度量）+ Noto Sans Mono CJK SC。
 - 持久 PTY 会话（libliui_unix `PtySession`）：启动 `$SHELL`、双向读写、resize、信号/退出回收。
 - VT 内核：libghostty-vt 1.1.0（UTF-8/宽字符/组合字符、SGR、光标、标题、键盘编码）。
 - 固定网格渲染：ANSI 16 色 + 256 色、真彩色、粗体/斜体（缺面时合成）、五种下划线、
@@ -148,6 +149,11 @@
   每格单独绘制背景矩形，与 oh-my-posh 无关；背景对齐物理像素后窗口帧扫描
   纯色条内部 0 杂色，4 行青色 + 4 行绿色 60 列纯色块内部 0 空洞，powerline
   段间箭头与右侧 diamond 胶囊颜色直接切换。
+- Nerd 字形与右侧胶囊（2026-12-28）：默认拉丁字体改为 JetBrainsMono Nerd Font
+  Mono（advance 600/upm 等度量与 JetBrains Mono 一致，仍为 25 行）；原先
+  U+E0B6/E0B4 端帽回退到 Adwaita Mono，端帽高度约 29px 对背景 31px 出现台阶和
+  拼接感；Nerd 字形端帽高度 30→31px，红色/灰色胶囊圆润贴合。本地 kushal 主题同步：
+  成功且瞬时完成隐藏右侧块，失败显示红色 ✗ 胶囊，耗时 ≥500ms 显示灰色时间胶囊。
 - 验证方式：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI 客户端；
   窗口帧通过 LAP `render.snapshot` 获取，不依赖全屏截图。
 
@@ -170,7 +176,7 @@
 
 ## 构建与运行
 
-依赖（Arch）：`libghostty-vt`、`xkbcommon`、`nlohmann-json`、`ttf-jetbrains-mono`、
+依赖（Arch）：`libghostty-vt`、`xkbcommon`、`nlohmann-json`、`ttf-jetbrains-mono-nerd`、
 `noto-fonts-cjk`；libliui 可通过安装的 CMake 包或相邻 checkout 的
 `../libliui/build-jing-release` 提供（默认后者）。litty 依赖 libliui 的 PNG 图像
 模块：配置 libliui 时需开启 `-DLIBLIUI_BUILD_IMAGE=ON`（默认关闭）。
