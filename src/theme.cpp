@@ -28,12 +28,30 @@ constexpr std::array<Rgb, 16> kAnsi = {{
 // programs which emit indexed colors land on the colors they expect.
 constexpr std::array<std::uint8_t, 6> kCubeLevels = {0, 95, 135, 175, 215, 255};
 
-} // namespace
+// Light ANSI colors: darker, slightly muted tones readable on a light
+// background. "white" becomes a readable neutral gray rather than near-white.
+constexpr std::array<Rgb, 16> kAnsiLight = {{
+    Rgb{58, 62, 70},    // black
+    Rgb{190, 50, 60},   // red
+    Rgb{64, 130, 72},   // green
+    Rgb{160, 120, 20},  // yellow
+    Rgb{42, 94, 186},   // blue
+    Rgb{140, 64, 170},  // magenta
+    Rgb{20, 128, 140},  // cyan
+    Rgb{118, 124, 136}, // white
+    Rgb{132, 138, 150}, // bright black
+    Rgb{214, 68, 80},   // bright red
+    Rgb{82, 152, 90},   // bright green
+    Rgb{184, 140, 36},  // bright yellow
+    Rgb{60, 112, 208},  // bright blue
+    Rgb{162, 84, 192},  // bright magenta
+    Rgb{36, 152, 166},  // bright cyan
+    Rgb{90, 96, 108},   // bright white
+}};
 
-Theme default_theme() {
-    Theme theme;
-    for (std::size_t i = 0; i < kAnsi.size(); ++i) {
-        theme.palette[i] = kAnsi[i];
+void fill_palette(Theme &theme, const std::array<Rgb, 16> &ansi) {
+    for (std::size_t i = 0; i < ansi.size(); ++i) {
+        theme.palette[i] = ansi[i];
     }
     for (std::size_t i = 0; i < 216; ++i) {
         const std::size_t r = i / 36;
@@ -46,7 +64,32 @@ Theme default_theme() {
         const auto level = static_cast<std::uint8_t>(8 + 10 * i);
         theme.palette[232 + i] = Rgb{level, level, level};
     }
+}
+
+} // namespace
+
+Theme default_theme() {
+    Theme theme;
+    fill_palette(theme, kAnsi);
     return theme;
+}
+
+Theme light_theme() {
+    Theme theme;
+    theme.background = Rgb{244, 245, 248};
+    theme.background_alpha = 0.92f;
+    theme.bar_background = Rgb{230, 232, 237};
+    theme.shadow_alpha = 0.22f;
+    theme.foreground = Rgb{32, 35, 42};
+    theme.cursor = Rgb{40, 104, 196};
+    theme.selection = Rgb{186, 206, 238};
+    fill_palette(theme, kAnsiLight);
+    return theme;
+}
+
+Theme theme_for_scheme(std::uint32_t scheme) {
+    // 2 = prefer light; 0 (no preference), 1 (dark) and unknown keep dark.
+    return scheme == 2 ? light_theme() : default_theme();
 }
 
 } // namespace litty

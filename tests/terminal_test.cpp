@@ -676,6 +676,52 @@ void test_scrollback_budget() {
     CHECK(status.scrollback_rows >= 2900);
 }
 
+void test_theme_switching() {
+    const litty::Theme dark = litty::default_theme();
+    const litty::Theme light = litty::light_theme();
+    CHECK(dark != light);
+    CHECK(light.background != dark.background);
+    CHECK(light.foreground != dark.foreground);
+    CHECK(light.cursor != dark.cursor);
+    CHECK(light.bar_background != dark.bar_background);
+    CHECK(light.palette[1] != dark.palette[1]);
+    CHECK(light.palette[15] != dark.palette[15]);
+    CHECK(light.palette[16] == dark.palette[16]); // color cube is standard
+    CHECK(light.font_size == dark.font_size);
+    CHECK(light.line_height == dark.line_height);
+    CHECK(light.padding == dark.padding);
+    CHECK(litty::theme_for_scheme(0) == dark);
+    CHECK(litty::theme_for_scheme(1) == dark);
+    CHECK(litty::theme_for_scheme(2) == light);
+    CHECK(litty::theme_for_scheme(7) == dark);
+
+    litty::Terminal terminal(20, 4, dark);
+    CHECK(terminal.ok());
+    litty::Snapshot snap = terminal.snapshot();
+    CHECK(snap.background == dark.background);
+    CHECK(snap.foreground == dark.foreground);
+    CHECK(snap.cursor_color == dark.cursor);
+    terminal.write("hello");
+    terminal.set_theme(light);
+    snap = terminal.snapshot();
+    CHECK(snap.background == light.background);
+    CHECK(snap.foreground == light.foreground);
+    CHECK(snap.cursor_color == light.cursor);
+    CHECK(find_cell(snap, 0, 0) != nullptr);
+    CHECK(find_cell(snap, 0, 0)->text == "h");
+    terminal.write("\x1b[31mR\x1b[0m");
+    snap = terminal.snapshot();
+    const litty::Cell *r = find_cell(snap, 0, 5);
+    CHECK(r != nullptr && r->style.fg == light.palette[1]);
+    terminal.set_theme(dark);
+    snap = terminal.snapshot();
+    CHECK(snap.background == dark.background);
+    CHECK(snap.foreground == dark.foreground);
+    CHECK(snap.cursor_color == dark.cursor);
+    r = find_cell(snap, 0, 5);
+    CHECK(r != nullptr && r->style.fg == dark.palette[1]);
+}
+
 } // namespace
 
 int main() {
@@ -697,6 +743,7 @@ int main() {
     test_terminal_action_details();
     test_mouse_and_focus_reporting();
     test_scrollback_budget();
+    test_theme_switching();
     if (failures == 0) {
         std::printf("litty.terminal: all checks passed\n");
         return 0;

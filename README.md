@@ -33,11 +33,16 @@
   `terminal.status` 报告滚动条位置/光标/活动屏幕/键盘模式。
 - 选区与复制粘贴：鼠标拖选、双击选词、三击选行；Ctrl+Shift+C 复制、
   Ctrl+Shift+V 粘贴（按终端模式做 bracketed paste 编码）；选区高亮。
-- 默认外观：窗口透明 + 合成器背景模糊（支持时默认开启，背景不透明度 0.88；
+- 默认外观：窗口透明 + 合成器背景模糊（支持时默认开启，背景不透明度深色 0.88 /
+  浅色 0.92；
   合成器不支持模糊时保持不透明；支持模糊时窗口背景为 12px 圆角，模糊区域也按
   圆角裁剪（`set_background_blur_radius`，2*12+1 个矩形近似），不向透明角扩散）；
   CSD 阴影：24px 透明 margin + 16px resize band，应用在圆角内容外绘制软阴影
   （blur 14 / 黑 0.40），最大化/平铺/全屏时边距与阴影自动消失；
+  跟随系统深浅色：启动读取 portal `org.freedesktop.appearance` 的 `color-scheme`
+  （2=浅色用内置浅色主题；0/1 或 portal 不可用保持深色默认），运行期监听变化并
+  即时重设所有终端配色后重绘，保留会话与回滚（浅色主题背景 `{244,245,248}`@0.92、
+  前景 `{32,35,42}`，低眩光浅色 ANSI 调色板）；
   光标闪烁（DEC 模式 12，530ms，聚焦时闪烁，按键输入重置）。
 - IME（text-input-v3）：光标矩形随终端光标更新；preedit 在光标处带下划线显示，
   commit / delete_before / delete_after 写入 PTY；LAP `input.inject` 支持 text/ime
@@ -87,7 +92,7 @@
 - 选区与剪贴板：World/AT-SPI 选区同步、鼠标拖选/双击选词、窗口帧高亮采样、
   Ctrl+Shift+C/V（配合 `wl-copy` 粘贴验证）。
 - 默认外观：`WAYLAND_DEBUG` 确认 `get_background_effect`/`set_blur_region` 请求，
-  窗口帧背景 alpha=224（0.88）；圆角模糊区域由 25 个矩形组成（上下各 12 条 1px
+  深色主题下窗口帧背景 alpha=224（0.88）；圆角模糊区域由 25 个矩形组成（上下各 12 条 1px
   条带 + 中间整宽矩形），与 12px 圆角一致；开启/关闭 DEC 模式 12 的闪烁帧差分验证。
 - CSD 阴影：窗口帧 1512×972（内容 1440×900 + 24 logical 阴影边距）；外缘 alpha 0
   向内容边缘约 38 平滑过渡，内容区仍 alpha=224/12px 圆角；LAP status/echo 回归通过。
@@ -122,7 +127,7 @@
   i915 DRM 86,188→88,240 KiB、fd/线程 41/6 稳定；20 次 Agent 标签开关无 fd/线程/DRM
   增长；双后台标签峰值 RSS 98.7MB、关闭后回落 78.6MB；负载下 status p50 10.1ms、
   结束后 17.2ms。
-- 外观与播报：窗口帧角点 alpha=0、内部 alpha=224（12px 圆角 + 0.88 不透明度）；
+- 外观与播报（深色主题）：窗口帧角点 alpha=0、内部 alpha=224（12px 圆角 + 0.88 不透明度）；
   AT-SPI 监听器收到 `hello-announce`(polite)、`Agent ran: …`(polite) 与
   `urgent`(assertive)，World seq 不变。
 - Orca 端到端朗读（2026-12-28，Orca 51.2，详见 [docs/A11Y-ORCA.md](docs/A11Y-ORCA.md)）：
@@ -130,13 +135,18 @@
   polite/assertive（事件 `(1,0,…)`/`(2,0,…)`，优先级 HIGH/HIGHEST）、`terminal.run`
   自动播报与后台 Agent 标签公告均出现在 `SPEECH OUTPUT`；连接本地 speech-dispatcher
   后实际发送 `<speak>…</speak>` 到 TTS 层（dummy 模块，不验证音频合成）。
+- 主题跟随系统（2026-12-28）：真实 KDE portal（`color-scheme=2`）下 litty 启动为
+  浅色，窗口帧采样背景 `(243,244,247,235)`、顶栏 `(230,232,237,255)`；私有 D-Bus
+  假 portal 依次发送 `SettingChanged`(1)/(2)，帧采样观察到浅→深→浅
+  （`render.snapshot` 首个抓帧可能滞后一帧）；无 portal 的私有会话回退深色默认；
+  浅色下 LAP `terminal.status`/echo 回归通过；单测覆盖 `theme_for_scheme`、运行期
+  `Terminal::set_theme` 与 SGR 调色板重新解析。
 - 验证方式：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI 客户端；
   窗口帧通过 LAP `render.snapshot` 获取，不依赖全屏截图。
 
 ## 尚未实现
 
-跟随系统深浅色接入（G6 libliui 侧已实现）、设置/配置层（后期）、DSH/Node LAP
-客户端（后期）等。
+设置/配置层（后期）、DSH/Node LAP 客户端（后期）等。
 
 ## 构建与运行
 

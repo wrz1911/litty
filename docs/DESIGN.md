@@ -158,6 +158,7 @@ LAP 即 libliui Agency Protocol。
 | 配置 | **初期零配置**（默认值即完整体验）；可选设置覆盖作为**后期能力**，初期不实现；无首次向导 |
 | 能力开关 | **原生内置、默认启用、不做功能开关**；设置只作后期覆盖，不是启用能力的入口 |
 | 滚动与内存 | 默认固定字节预算（具体数值待定）自动淘汰最旧历史；不要求设置，可被设置覆盖 |
+| 主题跟随 | 跟随系统 color-scheme（portal）：2=浅色用内置浅色主题（低眩光 Paper 系配色）；0/1 或 portal 不可用保持深色默认；运行期切换保留会话与回滚；后续设置层可覆盖 |
 | 美学方向 | 高质量排版质感；动效克制；默认即成品 |
 | 背景模糊 | 合成器支持时默认开启，由能力检测与不透明度自动决定（不是用户开关） |
 | 交互能力 | 支持 LAP 观察与操作；**Agent 可直接操作 PTY（LAP 命令直写 PTY，非键鼠模拟），输入/输出与屏幕、World、AT-SPI 同源投影**；Agent 也可自行启动 PTY（后续） |
@@ -214,9 +215,9 @@ LAP 即 libliui Agency Protocol。
      三层 announce 入口 + 固定窗口 polite 合并）；litty 已用 text_surface 投影
      terminal 节点并经 LAP 快照与真实 AT-SPI 验证；G11 播报与 LAP 高频发布控制
      仍待 litty。
-  7. 次级项：跟随系统深浅色（G6，libliui 侧已实现 libliui bc7cd1a 的 color-scheme
-     读取/监听 API，litty 待接入）、字体栅格化策略、窗口装饰绘制辅助、
-     高质量模糊/backdrop 采样（P2）。
+  7. 次级项：跟随系统深浅色（G6 已完成：libliui bc7cd1a 的 color-scheme 读取/
+     监听 API；litty 2026-12-28 接入浅色主题与运行期切换）、字体栅格化策略、
+     窗口装饰绘制辅助、高质量模糊/backdrop 采样（P2）。
 - **设置属于应用层且是后期能力**，不放进 libliui 框架；初期不实现配置层，默认值必须完整可用。
 - **造一张静态视觉样张**：用 libliui Canvas 画一屏模拟终端文本作为视觉规格与回归基准。
 
@@ -258,18 +259,28 @@ LAP 即 libliui Agency Protocol。
 
 首版骨架已落地并在 KDE Plasma / Wayland 下验证（litty 仓库）：
 
-- **可运行终端**：Wayland + Vulkan 窗口、默认字体与深色主题、`$SHELL` 持久 PTY、
+- **可运行终端**：Wayland + Vulkan 窗口、默认字体与深色默认主题（跟随系统
+  color-scheme 为浅色时使用浅色主题）、`$SHELL` 持久 PTY、
   libghostty-vt 解析/快照/键盘编码（含 Kitty 键盘协议）、固定网格渲染（颜色/粗斜/
   五种下划线/装饰/四种光标/盒线过程绘制）、标题跟随、resize、滚轮回滚
   （鼠标滚轮、Shift+PageUp/PageDown、LAP/AT-SPI `scroll` 动作）。
 - **选区与复制粘贴**：鼠标拖选、双击选词、三击选行；选区高亮；
   Ctrl+Shift+C / Ctrl+Shift+V（bracketed paste 编码）；LAP `set_text_selection`
   动作与 World caret/anchor、AT-SPI 选区读取同源。
-- **默认外观**：窗口透明 + 合成器背景模糊（支持时默认开启、背景不透明度 0.88、
+- **默认外观**：窗口透明 + 合成器背景模糊（支持时默认开启、背景不透明度深色 0.88 /
+  浅色 0.92、
   12px 圆角；模糊区域按同一圆角裁剪（libliui 模糊半径，2*12+1 矩形近似）；不支持
   模糊时保持不透明）；CSD 阴影（24px 透明 margin + 16px resize band，圆角内容外
   应用绘制软阴影 blur 14/黑 0.40，最大化/平铺/全屏时消失）；光标闪烁（DEC 模式 12，
   530ms，聚焦时闪烁，输入重置）。
+- **主题跟随系统（G6）**：启动时经 libliui `Application::read_color_scheme()` 读取
+  portal `color-scheme`（2=浅色 → 内置浅色主题；0/1 或不可用 → 深色默认），并用
+  `Application::watch_color_scheme()` 监听运行期变化；切换时对每个会话调用
+  `Terminal::set_theme` 重设前景/背景/光标/调色板（libghostty-vt 运行期颜色配置），
+  保留会话、回滚与布局（两套主题度量相同），重绘窗口；浅色主题背景
+  `{244,245,248}`@0.92、前景 `{32,35,42}`、光标 `{40,104,196}`、顶栏
+  `{230,232,237}`、阴影 alpha 0.22 与低眩光浅色 ANSI 调色板；现有 SGR 颜色在切换后
+  按新调色板重新解析。
 - **IME**：text-input-v3 光标矩形跟随终端光标；preedit 在光标处带下划线显示；
   commit/delete_before/delete_after 写入 PTY；LAP `input.inject` 的 text/ime 可驱动
   同一路径。
@@ -330,7 +341,7 @@ LAP 即 libliui Agency Protocol。
   PNG 渲染经 LAP 验证：`format:"png"` 的 inline/artifact 结果均解码为 1512×972 RGBA
   （内容 1440×900 + 24px 阴影边距），并与 bgra8 经客户端转换的 PNG 逐像素一致。
   CSD 阴影经窗口帧验证：capture 1512×972，外缘 alpha 0→内容边约 38 的平滑渐变，
-  内容区 alpha=224/圆角 12；LAP status/echo 回归通过。
+  深色主题下内容区 alpha=224/圆角 12；LAP status/echo 回归通过。
   运行期审批与窗口外观：AT-SPI allow/deny 与键盘 Enter/Esc 批准或拒绝连接（拒绝返回
   `authorization denied`）；待审批时 Host-only 对话节点仅出现在 AT-SPI、底栏显示访问
   请求且窗口帧有提示文字；客户端断开自动清除；底栏自动显隐与动态网格（空闲 25 行/
@@ -349,13 +360,17 @@ LAP 即 libliui Agency Protocol。
   polite/assertive 公告、`terminal.run` 自动播报与后台 Agent 标签公告进入
   `SPEECH OUTPUT`，并经本地 speech-dispatcher 发送 `<speak>…</speak>` 到 TTS 层
   （dummy 模块，音频合成未验证；详见 A11Y-ORCA.md）。
+  主题跟随系统：真实 KDE portal（`color-scheme=2`）下启动为浅色（窗口帧背景
+  `(243,244,247,235)`、顶栏 `(230,232,237,255)`）；私有 D-Bus 假 portal 发
+  `SettingChanged` 1/2，帧采样出现浅→深→浅（`render.snapshot` 首个抓帧可能滞后
+  一帧）；无 portal 的私有会话回退深色；浅色下 LAP status/echo 回归通过；单测覆盖
+  `theme_for_scheme`/运行期 `Terminal::set_theme`/SGR 调色板重新解析。
 - **验证手段**：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI
   客户端；渲染验证用 LAP `render.snapshot` 取本窗口帧，无需全屏截图。
 - **独有差异点（当前市面终端不具备）**：Agent 直接操作 PTY（非键鼠模拟），且其输入
   回显与输出与人类输入共享同一屏幕、同一 World、同一 AT-SPI 投影；Agent 还可通过
   `terminal.session.open` 创建自己的独立 PTY 标签并按节点操作。
-- **尚未实现**：跟随系统深浅色接入（G6 libliui 侧已实现，litty 待接入）、
-  设置/配置层（后期）、DSH/Node LAP 客户端（后期）。
+- **尚未实现**：设置/配置层（后期）、DSH/Node LAP 客户端（后期）。
 
 ---
 

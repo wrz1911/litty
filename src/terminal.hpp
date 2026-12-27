@@ -134,6 +134,10 @@ public:
 
     [[nodiscard]] bool ok() const noexcept;
 
+    // Re-applies foreground/background/cursor/palette after the theme changes;
+    // existing cells and scrollback are kept. Metrics must stay unchanged.
+    void set_theme(const Theme &theme);
+
     void write(std::string_view data);
     void resize(std::uint16_t cols, std::uint16_t rows,
                 std::uint32_t cell_width_px, std::uint32_t cell_height_px);
@@ -181,6 +185,7 @@ public:
 private:
     static void write_pty_callback(GhosttyTerminal terminal, void *userdata,
                                    const std::uint8_t *data, std::size_t len);
+    void apply_theme_colors();
 
     GhosttyTerminal terminal_ = nullptr;
     GhosttyRenderState render_state_ = nullptr;

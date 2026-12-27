@@ -82,23 +82,7 @@ Terminal::Terminal(std::uint16_t cols, std::uint16_t rows, const Theme &theme)
         terminal_, GHOSTTY_TERMINAL_OPT_WRITE_PTY,
         reinterpret_cast<const void *>(&Terminal::write_pty_callback));
 
-    GhosttyColorRgb foreground{theme_.foreground.r, theme_.foreground.g,
-                               theme_.foreground.b};
-    GhosttyColorRgb background{theme_.background.r, theme_.background.g,
-                               theme_.background.b};
-    GhosttyColorRgb cursor{theme_.cursor.r, theme_.cursor.g, theme_.cursor.b};
-    std::array<GhosttyColorRgb, 256> palette{};
-    for (std::size_t i = 0; i < palette.size(); ++i) {
-        palette[i] = GhosttyColorRgb{theme_.palette[i].r, theme_.palette[i].g,
-                                     theme_.palette[i].b};
-    }
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND,
-                         &foreground);
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND,
-                         &background);
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &cursor);
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE,
-                         palette.data());
+    apply_theme_colors();
     const bool blink = false;
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK,
                          &blink);
@@ -161,6 +145,34 @@ Terminal::Terminal(std::uint16_t cols, std::uint16_t rows, const Theme &theme)
         GHOSTTY_SUCCESS) {
         formatter_ = formatter;
     }
+}
+
+void Terminal::apply_theme_colors() {
+    if (terminal_ == nullptr) {
+        return;
+    }
+    GhosttyColorRgb foreground{theme_.foreground.r, theme_.foreground.g,
+                               theme_.foreground.b};
+    GhosttyColorRgb background{theme_.background.r, theme_.background.g,
+                               theme_.background.b};
+    GhosttyColorRgb cursor{theme_.cursor.r, theme_.cursor.g, theme_.cursor.b};
+    std::array<GhosttyColorRgb, 256> palette{};
+    for (std::size_t i = 0; i < palette.size(); ++i) {
+        palette[i] = GhosttyColorRgb{theme_.palette[i].r, theme_.palette[i].g,
+                                     theme_.palette[i].b};
+    }
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND,
+                         &foreground);
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND,
+                         &background);
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &cursor);
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE,
+                         palette.data());
+}
+
+void Terminal::set_theme(const Theme &theme) {
+    theme_ = theme;
+    apply_theme_colors();
 }
 
 Terminal::~Terminal() {

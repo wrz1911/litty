@@ -49,8 +49,18 @@ struct Theme {
     Rgb cursor{143, 180, 255};
     Rgb selection{51, 65, 90};
     std::array<Rgb, 256> palette{};
+
+    bool operator==(const Theme &) const = default;
 };
 
 Theme default_theme();
+
+// The light look used when the desktop color-scheme preference is light. It
+// keeps the default metrics and changes only colors/translucency.
+Theme light_theme();
+
+// Maps org.freedesktop.appearance color-scheme (0 no preference, 1 dark,
+// 2 light) to a built-in theme; everything except 2 keeps the dark default.
+Theme theme_for_scheme(std::uint32_t scheme);
 
 } // namespace litty
