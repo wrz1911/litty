@@ -52,6 +52,10 @@
   `Agent access request` dialog（`allow`/`deny` 动作，Agent 快照不可见）；客户端断开
   自动清理；审批期间终端键盘/指针/粘贴输入被拦截（顶栏窗口控制仍可用）；开发/测试
   可用 `--agency-auto-allow SOCKET` 自动全授权。
+- 多标签页：顶栏 tab 区显示每个终端标签（标题跟随 shell，活动标签高亮）；Ctrl+Shift+T
+  新建标签（独立 shell/PTY）、Ctrl+Shift+W 关闭、Ctrl+Tab / Ctrl+PageDown 下一个、
+  Ctrl+Shift+Tab / Ctrl+PageUp 上一个；点击 tab 切换；标签的 shell 退出自动关闭该标签，
+  最后一个标签退出即退出应用；LAP World 投影当前活动标签。
 - LAP（`--agency SOCKET`）：`litty.window` + `litty.terminal`（role=terminal，value/
   text.rects/caret/anchor）、`scroll` 动作（`delta`/`to`/`row` 以及 AT-SPI
   的 `type`/`start`/`end`/`to_point`）、`set_text_selection` 动作（caret/anchor
@@ -97,6 +101,9 @@
   动态网格：空闲 25 行/无底栏，`terminal.run` 或按键注入时 24 行/出现
   「Agent 正在演示…」「Agent 正在操作…」，2 秒后隐藏并恢复 25 行；自绘关闭按钮退出
   litty；`--agency-auto-allow` 回归通过。
+- 多标签页（bash 会话）：Ctrl+Shift+T 新建（新 shell 与首标签内容互不可见）、
+  Ctrl+Tab 往返切换、点击 tab 切换、`exit` 自动关闭标签回到首标签、Ctrl+Shift+W
+  关闭；选区 caret/anchor、滚动 offset、LAP 文本注入回归通过。
 - 性能基线（2026-12-28，详见 [docs/PERFORMANCE.md](docs/PERFORMANCE.md)）：
   `terminal.status` 往返 ~17ms、按键回显 ~23ms、`seq` 50 万行 ~0.36s、回滚 ~11,250 行、
   长输出后 RSS 84.8MB 稳定；空闲 CPU 0.2–0.5%（无客户端）、~1.3–1.7%（Agent 连接中）。

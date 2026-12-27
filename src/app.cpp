@@ -85,6 +85,33 @@ std::vector<std::string> child_environment() {
     return env;
 }
 
+class LittyApp;
+
+// One terminal tab: its PTY, terminal state machine and UI-local state.
+struct Session {
+    LittyApp *owner = nullptr;
+    std::unique_ptr<Terminal> terminal;
+    std::optional<PtySession> pty;
+    std::optional<EventSource> pty_watch;
+    std::optional<EventSource> write_timer;
+    std::string write_buffer;
+    std::size_t write_offset = 0;
+    bool write_timer_stop_posted = false;
+    bool shell_gone = false;
+    bool close_posted = false;
+    int exit_code = 0;
+    std::string title;
+    std::string preedit;
+    std::int32_t preedit_cursor = -1;
+    bool cursor_blinking = false;
+    bool blink_phase = true;
+    float scroll_accum = 0.0f;
+    std::uint32_t mouse_button = 0;
+    bool selecting = false;
+    std::uint16_t select_anchor_row = 0;
+    std::uint16_t select_anchor_col = 0;
+};
+
 class LittyApp {
 public:
     int run(const Options &options);
@@ -108,32 +135,46 @@ private:
     void scroll_rows(int delta_rows);
     void apply_scroll(const LapScrollCommand &command);
     void apply_selection(const LapSelectionCommand &command);
-    void on_pty_event(EventFlag flags);
-    void on_write_timer();
-    void drain_pty();
-    void update_title();
-    void render(Canvas &canvas, const Snapshot &snap);
-    void start_shell(std::uint16_t cols, std::uint16_t rows);
-    void handle_shell_exit();
-    void queue_pty_write(std::string_view bytes);
-    void flush_pty();
-    void start_write_timer();
-    void schedule_write_timer_stop();
+    void on_pty_event(Session &session, EventFlag flags);
+    void on_write_timer(Session &session);
+    void drain_pty(Session &session);
+    void update_titles();
+    void render(Canvas &canvas, Session &session, const Snapshot &snap);
+    Session *add_session(bool activate);
+    [[nodiscard]] bool start_shell(Session &session, std::uint16_t cols,
+                                   std::uint16_t rows);
+    void handle_shell_exit(Session &session);
+    void queue_pty_write(Session &session, std::string_view bytes);
+    void flush_pty(Session &session);
+    void start_write_timer(Session &session);
+    void schedule_write_timer_stop(Session &session);
+    void schedule_session_close(Session &session);
+    void remove_session(Session *session);
+    static void close_session_task(void *userdata);
+    [[nodiscard]] Session *active_session() const;
+    void activate_session(std::size_t index);
+    void switch_tab(int direction);
+    struct TabRect {
+        std::size_t index = 0;
+        float x = 0.0f;
+        float width = 0.0f;
+    };
+    [[nodiscard]] std::vector<TabRect> tab_rects() const;
     void request_exit(int exit_code);
     void fail(const char *message);
     [[nodiscard]] std::uint32_t cell_width_px() const;
     [[nodiscard]] std::uint32_t cell_height_px() const;
 
     static void timer_stop_task(void *userdata) {
-        auto *self = static_cast<LittyApp *>(userdata);
-        if (self == nullptr) {
+        auto *session = static_cast<Session *>(userdata);
+        if (session == nullptr) {
             return;
         }
-        self->write_timer_stop_posted_ = false;
-        if (self->write_buffer_.empty() && self->write_timer_) {
+        session->write_timer_stop_posted = false;
+        if (session->write_buffer.empty() && session->write_timer) {
             // Runs from a posted task, never from the timer's own callback, so
             // destroying the event source here cannot free its own stack.
-            self->write_timer_.reset();
+            session->write_timer.reset();
         }
     }
 
@@ -144,17 +185,7 @@ private:
     std::optional<EventSource> lap_timer_;
     std::optional<EventSource> blink_timer_;
     bool focused_ = false;
-    bool cursor_blinking_ = false;
-    bool blink_phase_ = true;
-    std::unique_ptr<Terminal> terminal_;
-    std::optional<PtySession> pty_;
-    std::optional<EventSource> pty_watch_;
-    std::optional<EventSource> write_timer_;
-    std::string write_buffer_;
-    std::size_t write_offset_ = 0;
-    bool write_timer_stop_posted_ = false;
     bool stop_requested_ = false;
-    bool shell_gone_ = false;
     bool frame_failed_ = false;
     int exit_code_ = 0;
     std::uint16_t cols_ = 0;
@@ -164,17 +195,10 @@ private:
     float origin_x_ = 0.0f;
     float origin_y_ = 0.0f;
     float scale_ = 1.0f;
-    float scroll_accum_ = 0.0f;
     float mouse_scroll_accum_ = 0.0f;
-    std::uint32_t mouse_button_ = 0;
     float window_width_ = 0.0f;
     float window_height_ = 0.0f;
-    bool selecting_ = false;
-    std::uint16_t select_anchor_row_ = 0;
-    std::uint16_t select_anchor_col_ = 0;
-    std::string preedit_;
-    std::int32_t preedit_cursor_ = -1;
-    std::string last_title_;
+    std::string window_title_;
     bool maximized_ = false;
     bool fullscreen_ = false;
     bool tiled_ = false;
@@ -184,6 +208,8 @@ private:
     std::optional<EventSource> fast_lap_timer_;
     bool fast_lap_stop_posted_ = false;
     std::optional<PendingAuthorization> pending_authorization_;
+    std::vector<std::unique_ptr<Session>> sessions_;
+    std::size_t active_ = 0;
 };
 
 std::uint32_t LittyApp::cell_width_px() const {
@@ -291,31 +317,43 @@ void LittyApp::on_frame(Canvas &canvas) {
         std::floor(theme_.padding + (usable_w - cols * cell_width_) * 0.5f);
     origin_y_ = std::floor(theme_.top_bar_height + theme_.padding);
 
-    if (terminal_ == nullptr) {
+    if (sessions_.empty()) {
         cols_ = new_cols;
         rows_ = new_rows;
-        terminal_ = std::make_unique<Terminal>(cols_, rows_, theme_);
-        if (!terminal_->ok()) {
-            fail("libghostty-vt initialization failed");
+        if (add_session(true) == nullptr) {
             return;
         }
-        terminal_->set_write_pty(
-            [this](std::string_view bytes) { queue_pty_write(bytes); });
-        terminal_->resize(cols_, rows_, cell_width_px(), cell_height_px());
-        start_shell(cols_, rows_);
     } else if (new_cols != cols_ || new_rows != rows_) {
         cols_ = new_cols;
         rows_ = new_rows;
-        terminal_->resize(cols_, rows_, cell_width_px(), cell_height_px());
-        if (pty_) {
-            (void)pty_->resize(rows_, cols_);
+        for (auto &item : sessions_) {
+            if (item->terminal != nullptr) {
+                item->terminal->resize(cols_, rows_, cell_width_px(),
+                                       cell_height_px());
+            }
+            if (item->pty) {
+                (void)item->pty->resize(rows_, cols_);
+            }
         }
     } else {
         // Pixel metrics can change on a fractional-scale change even when the
         // grid shape does not.
-        terminal_->resize(cols_, rows_, cell_width_px(), cell_height_px());
+        for (auto &item : sessions_) {
+            if (item->terminal != nullptr) {
+                item->terminal->resize(cols_, rows_, cell_width_px(),
+                                       cell_height_px());
+            }
+        }
     }
 
+    Session *current = active_session();
+    if (current == nullptr || current->terminal == nullptr) {
+        return;
+    }
+    Session &session = *current;
+    auto &terminal_ = session.terminal;
+    auto &cursor_blinking_ = session.cursor_blinking;
+    auto &blink_phase_ = session.blink_phase;
     const Snapshot snap = terminal_->snapshot();
     cursor_blinking_ = snap.cursor.blinking;
     if (!cursor_blinking_) {
@@ -340,8 +378,8 @@ void LittyApp::on_frame(Canvas &canvas) {
         state.h = static_cast<std::int32_t>(std::lround(cell_height_));
         (void)window_->set_text_input(state);
     }
-    update_title();
-    render(canvas, snap);
+    update_titles();
+    render(canvas, session, snap);
     draw_chrome(canvas);
     if (lap_ && lap_->active()) {
         LapGeometry geometry{};
@@ -353,7 +391,9 @@ void LittyApp::on_frame(Canvas &canvas) {
         geometry.window_height = size->height;
         geometry.cols = cols_;
         geometry.rows = rows_;
-        lap_->publish(snap, geometry, last_title_, focused_);
+        const std::string title = session.title.empty()
+            ? std::string{"litty"} : session.title;
+        lap_->publish(snap, geometry, title, focused_);
     }
     if (lap_) {
         lap_->capture_if_requested();
@@ -376,9 +416,13 @@ void LittyApp::on_key(const KeyEvent &event) {
         }
         return;
     }
-    if (terminal_ == nullptr) {
+    Session *session = active_session();
+    if (session == nullptr || session->terminal == nullptr) {
         return;
     }
+    auto &terminal_ = session->terminal;
+    auto &cursor_blinking_ = session->cursor_blinking;
+    auto &blink_phase_ = session->blink_phase;
     if (event.pressed && cursor_blinking_) {
         blink_phase_ = true;
         if (window_) {
@@ -389,6 +433,33 @@ void LittyApp::on_key(const KeyEvent &event) {
     const bool ctrl = (event.mods & libliui::core::modifier_ctrl) != 0;
     const bool alt = (event.mods & libliui::core::modifier_alt) != 0;
     const bool super = (event.mods & libliui::core::modifier_super) != 0;
+    // Tab management: Ctrl+Shift+T new, Ctrl+Shift+W close, Ctrl+Tab /
+    // Ctrl+PageDown next, Ctrl+Shift+Tab / Ctrl+PageUp previous.
+    if (event.pressed && ctrl && shift && !alt && !super) {
+        if (event.keysym == XKB_KEY_T || event.keysym == XKB_KEY_t) {
+            (void)add_session(true);
+            return;
+        }
+        if (event.keysym == XKB_KEY_W || event.keysym == XKB_KEY_w) {
+            schedule_session_close(*session);
+            return;
+        }
+    }
+    if (event.pressed && ctrl && !alt && !super) {
+        if (event.keysym == XKB_KEY_Tab ||
+            event.keysym == XKB_KEY_ISO_Left_Tab) {
+            switch_tab(shift ? -1 : 1);
+            return;
+        }
+        if (event.keysym == XKB_KEY_Next) {
+            switch_tab(1);
+            return;
+        }
+        if (event.keysym == XKB_KEY_Prior) {
+            switch_tab(-1);
+            return;
+        }
+    }
     // Terminal copy/paste shortcuts.
     if (event.pressed && ctrl && shift && !alt && !super) {
         if (event.keysym == XKB_KEY_C || event.keysym == XKB_KEY_c) {
@@ -422,25 +493,28 @@ void LittyApp::on_key(const KeyEvent &event) {
         .text = event.text,
     });
     if (!bytes.empty()) {
-        queue_pty_write(std::string_view{
+        queue_pty_write(*session, std::string_view{
             reinterpret_cast<const char *>(bytes.data()), bytes.size()});
     }
 }
 
 void LittyApp::scroll_rows(int delta_rows) {
-    if (terminal_ == nullptr || delta_rows == 0) {
+    Session *session = active_session();
+    if (session == nullptr || session->terminal == nullptr || delta_rows == 0) {
         return;
     }
-    terminal_->scroll_rows(delta_rows);
+    session->terminal->scroll_rows(delta_rows);
     if (window_) {
         (void)window_->request_frame();
     }
 }
 
 void LittyApp::apply_scroll(const LapScrollCommand &command) {
-    if (terminal_ == nullptr) {
+    Session *session = active_session();
+    if (session == nullptr || session->terminal == nullptr) {
         return;
     }
+    auto &terminal_ = session->terminal;
     switch (command.kind) {
     case LapScrollKind::delta:
         terminal_->scroll_rows(command.delta);
@@ -461,9 +535,11 @@ void LittyApp::apply_scroll(const LapScrollCommand &command) {
 }
 
 void LittyApp::apply_selection(const LapSelectionCommand &command) {
-    if (terminal_ == nullptr) {
+    Session *session = active_session();
+    if (session == nullptr || session->terminal == nullptr) {
         return;
     }
+    auto &terminal_ = session->terminal;
     if (command.clear) {
         terminal_->clear_selection();
     } else {
@@ -476,9 +552,16 @@ void LittyApp::apply_selection(const LapSelectionCommand &command) {
 }
 
 void LittyApp::on_pointer(const PointerEvent &event) {
-    if (terminal_ == nullptr) {
+    Session *session = active_session();
+    if (session == nullptr || session->terminal == nullptr) {
         return;
     }
+    auto &terminal_ = session->terminal;
+    auto &scroll_accum_ = session->scroll_accum;
+    auto &mouse_button_ = session->mouse_button;
+    auto &selecting_ = session->selecting;
+    auto &select_anchor_row_ = session->select_anchor_row;
+    auto &select_anchor_col_ = session->select_anchor_col;
     if (window_) {
         const bool press =
             event.type == libliui::core::PointerEventType::press;
@@ -521,6 +604,15 @@ void LittyApp::on_pointer(const PointerEvent &event) {
                 if (edges != 0) {
                     (void)window_->resize(edges);
                     return;
+                }
+            }
+            if (left && event.y >= 5.0f &&
+                event.y < theme_.top_bar_height) {
+                for (const TabRect &tab : tab_rects()) {
+                    if (event.x >= tab.x && event.x < tab.x + tab.width) {
+                        activate_session(tab.index);
+                        return;
+                    }
                 }
             }
             if (left && event.y >= 0.0f &&
@@ -590,7 +682,7 @@ void LittyApp::on_pointer(const PointerEvent &event) {
                 const std::string bytes =
                     terminal_->encode_mouse(input, geometry);
                 if (!bytes.empty()) {
-                    queue_pty_write(bytes);
+                    queue_pty_write(*session, bytes);
                 }
             }
         };
@@ -657,7 +749,7 @@ void LittyApp::on_pointer(const PointerEvent &event) {
         }
         const std::string bytes = terminal_->encode_mouse(input, geometry);
         if (!bytes.empty()) {
-            queue_pty_write(bytes);
+            queue_pty_write(*session, bytes);
         }
         return;
     }
@@ -718,7 +810,9 @@ void LittyApp::on_pointer(const PointerEvent &event) {
 
 std::optional<std::pair<std::uint16_t, std::uint16_t>> LittyApp::cell_at(
     float x, float y) const {
-    if (terminal_ == nullptr || cell_width_ <= 0.0f || cell_height_ <= 0.0f) {
+    const Session *session = active_session();
+    if (session == nullptr || session->terminal == nullptr ||
+        cell_width_ <= 0.0f || cell_height_ <= 0.0f) {
         return std::nullopt;
     }
     const int column =
@@ -733,10 +827,12 @@ std::optional<std::pair<std::uint16_t, std::uint16_t>> LittyApp::cell_at(
 }
 
 void LittyApp::copy_selection() {
-    if (terminal_ == nullptr || window_ == nullptr) {
+    Session *session = active_session();
+    if (session == nullptr || session->terminal == nullptr ||
+        window_ == nullptr) {
         return;
     }
-    const std::string text = terminal_->selected_text();
+    const std::string text = session->terminal->selected_text();
     if (text.empty()) {
         return;
     }
@@ -750,21 +846,25 @@ void LittyApp::request_paste() {
 }
 
 void LittyApp::on_paste(const PasteEvent &event) {
-    if (terminal_ == nullptr) {
+    Session *session = active_session();
+    if (session == nullptr || session->terminal == nullptr) {
         return;
     }
     if (pending_authorization_) {
         return;
     }
-    if (terminal_->paste(event.text) && window_) {
+    if (session->terminal->paste(event.text) && window_) {
         (void)window_->request_frame();
     }
 }
 
 void LittyApp::on_text_input(const TextInputEvent &event) {
-    if (terminal_ == nullptr) {
+    Session *session = active_session();
+    if (session == nullptr || session->terminal == nullptr) {
         return;
     }
+    auto &preedit_ = session->preedit;
+    auto &preedit_cursor_ = session->preedit_cursor;
     if (pending_authorization_) {
         return;
     }
@@ -773,13 +873,13 @@ void LittyApp::on_text_input(const TextInputEvent &event) {
     const std::uint32_t delete_after =
         std::min<std::uint32_t>(event.delete_after, 4096);
     if (delete_before > 0) {
-        queue_pty_write(std::string(delete_before, '\x7f'));
+        queue_pty_write(*session, std::string(delete_before, '\x7f'));
     }
     for (std::uint32_t i = 0; i < delete_after; ++i) {
-        queue_pty_write("\x1b[3~");
+        queue_pty_write(*session, "\x1b[3~");
     }
     if (!event.commit.empty()) {
-        queue_pty_write(event.commit);
+        queue_pty_write(*session, event.commit);
     }
     preedit_.assign(event.preedit);
     preedit_cursor_ = event.preedit_cursor;
@@ -789,6 +889,12 @@ void LittyApp::on_text_input(const TextInputEvent &event) {
 }
 
 void LittyApp::on_blink_timer() {
+    Session *session = active_session();
+    if (session == nullptr) {
+        return;
+    }
+    auto &cursor_blinking_ = session->cursor_blinking;
+    auto &blink_phase_ = session->blink_phase;
     if (!focused_ || !cursor_blinking_) {
         if (!blink_phase_) {
             blink_phase_ = true;
@@ -804,11 +910,14 @@ void LittyApp::on_blink_timer() {
     }
 }
 
-void LittyApp::on_pty_event(EventFlag /*flags*/) {
-    drain_pty();
+void LittyApp::on_pty_event(Session &session, EventFlag /*flags*/) {
+    drain_pty(session);
 }
 
-void LittyApp::drain_pty() {
+void LittyApp::drain_pty(Session &session) {
+    auto &pty_ = session.pty;
+    auto &terminal_ = session.terminal;
+    auto &shell_gone_ = session.shell_gone;
     if (!pty_ || terminal_ == nullptr || shell_gone_) {
         return;
     }
@@ -837,23 +946,22 @@ void LittyApp::drain_pty() {
         gone = true;
         break;
     }
-    update_title();
     if (window_) {
         (void)window_->request_frame();
     }
     if (gone) {
-        handle_shell_exit();
+        handle_shell_exit(session);
     }
 }
 
-void LittyApp::handle_shell_exit() {
-    if (shell_gone_) {
+void LittyApp::handle_shell_exit(Session &session) {
+    if (session.shell_gone) {
         return;
     }
-    shell_gone_ = true;
+    session.shell_gone = true;
     int code = 0;
-    if (pty_) {
-        const auto reaped = pty_->reap();
+    if (session.pty) {
+        const auto reaped = session.pty->reap();
         if (reaped) {
             if (reaped->exited && reaped->exit_code >= 0) {
                 code = reaped->exit_code;
@@ -863,46 +971,192 @@ void LittyApp::handle_shell_exit() {
             }
         }
     }
-    request_exit(code);
+    session.exit_code = code;
+    schedule_session_close(session);
 }
 
-void LittyApp::start_shell(std::uint16_t cols, std::uint16_t rows) {
+bool LittyApp::start_shell(Session &session, std::uint16_t cols,
+                           std::uint16_t rows) {
     PtySessionOptions options{};
     options.rows = rows;
     options.cols = cols;
     options.env = child_environment();
-    auto session = PtySession::start(options);
-    if (!session) {
-        fail("could not start the shell");
-        return;
+    auto pty = PtySession::start(options);
+    if (!pty) {
+        return false;
     }
-    pty_.emplace(std::move(*session));
+    session.pty.emplace(std::move(*pty));
     auto watch = app_->watch_fd(
-        pty_->fd(), EventFlag::read,
-        [this](EventFlag flags) { on_pty_event(flags); });
+        session.pty->fd(), EventFlag::read,
+        [this, raw = &session](EventFlag flags) {
+            on_pty_event(*raw, flags);
+        });
     if (!watch) {
-        fail("could not watch the shell's terminal");
-        return;
+        session.pty.reset();
+        return false;
     }
-    pty_watch_.emplace(std::move(*watch));
+    session.pty_watch.emplace(std::move(*watch));
+    return true;
 }
 
-void LittyApp::update_title() {
-    if (!window_ || !terminal_) {
+void LittyApp::update_titles() {
+    for (auto &item : sessions_) {
+        if (item->terminal == nullptr) {
+            continue;
+        }
+        std::string title = item->terminal->title();
+        if (title != item->title) {
+            item->title = std::move(title);
+        }
+    }
+    if (!window_) {
         return;
     }
-    std::string title = terminal_->title();
-    if (title.empty()) {
-        title = "litty";
+    const Session *current = active_session();
+    std::string title =
+        current != nullptr && !current->title.empty()
+            ? current->title
+            : std::string{"litty"};
+    if (title != window_title_) {
+        window_title_ = std::move(title);
+        (void)window_->set_title(window_title_);
     }
-    if (title == last_title_) {
-        return;
-    }
-    last_title_ = title;
-    (void)window_->set_title(title);
 }
 
-void LittyApp::queue_pty_write(std::string_view bytes) {
+Session *LittyApp::active_session() const {
+    if (sessions_.empty() || active_ >= sessions_.size()) {
+        return nullptr;
+    }
+    return sessions_[active_].get();
+}
+
+void LittyApp::activate_session(std::size_t index) {
+    if (index >= sessions_.size() || index == active_) {
+        return;
+    }
+    active_ = index;
+    if (Session *current = active_session(); current != nullptr) {
+        current->blink_phase = true;
+    }
+    if (window_) {
+        (void)window_->request_frame();
+    }
+}
+
+void LittyApp::switch_tab(int direction) {
+    if (sessions_.size() <= 1) {
+        return;
+    }
+    const int count = static_cast<int>(sessions_.size());
+    int next = static_cast<int>(active_) + direction;
+    next = ((next % count) + count) % count;
+    activate_session(static_cast<std::size_t>(next));
+}
+
+void LittyApp::schedule_session_close(Session &session) {
+    if (session.close_posted || app_ == nullptr) {
+        return;
+    }
+    session.close_posted = true;
+    if (!app_->post(&LittyApp::close_session_task, &session)) {
+        session.close_posted = false;
+    }
+}
+
+void LittyApp::close_session_task(void *userdata) {
+    auto *session = static_cast<Session *>(userdata);
+    if (session != nullptr && session->owner != nullptr) {
+        session->owner->remove_session(session);
+    }
+}
+
+void LittyApp::remove_session(Session *session) {
+    const auto it = std::find_if(
+        sessions_.begin(), sessions_.end(),
+        [&](const std::unique_ptr<Session> &item) {
+            return item.get() == session;
+        });
+    if (it == sessions_.end()) {
+        return;
+    }
+    const std::size_t index =
+        static_cast<std::size_t>(it - sessions_.begin());
+    const int code = (*it)->exit_code;
+    sessions_.erase(it);
+    if (sessions_.empty()) {
+        request_exit(code);
+        return;
+    }
+    if (index < active_) {
+        --active_;
+    }
+    if (active_ >= sessions_.size()) {
+        active_ = sessions_.size() - 1;
+    }
+    if (window_) {
+        (void)window_->request_frame();
+    }
+}
+
+Session *LittyApp::add_session(bool activate) {
+    if (app_ == nullptr || cols_ == 0 || rows_ == 0) {
+        return nullptr;
+    }
+    auto session = std::make_unique<Session>();
+    session->owner = this;
+    session->terminal = std::make_unique<Terminal>(cols_, rows_, theme_);
+    if (!session->terminal->ok()) {
+        fail("libghostty-vt initialization failed");
+        return nullptr;
+    }
+    Session *raw = session.get();
+    const bool first = sessions_.empty();
+    raw->terminal->set_write_pty(
+        [this, raw](std::string_view bytes) { queue_pty_write(*raw, bytes); });
+    raw->terminal->resize(cols_, rows_, cell_width_px(), cell_height_px());
+    sessions_.push_back(std::move(session));
+    if (!start_shell(*raw, cols_, rows_)) {
+        if (first) {
+            fail("could not start the shell");
+        }
+        remove_session(raw);
+        return nullptr;
+    }
+    if (activate) {
+        active_ = sessions_.size() - 1;
+    }
+    if (window_) {
+        (void)window_->request_frame();
+    }
+    return raw;
+}
+
+std::vector<LittyApp::TabRect> LittyApp::tab_rects() const {
+    std::vector<TabRect> out;
+    if (sessions_.empty() || window_width_ <= 0.0f) {
+        return out;
+    }
+    const float area = std::max(
+        0.0f, window_width_ - 3.0f * theme_.control_width -
+                   2.0f * theme_.padding);
+    const float width =
+        std::min(200.0f, area / static_cast<float>(sessions_.size()));
+    const float tab_width = width - 4.0f;
+    if (tab_width <= 8.0f) {
+        return out;
+    }
+    out.reserve(sessions_.size());
+    for (std::size_t i = 0; i < sessions_.size(); ++i) {
+        out.push_back(TabRect{i, theme_.padding + width * static_cast<float>(i),
+                              tab_width});
+    }
+    return out;
+}
+
+void LittyApp::queue_pty_write(Session &session, std::string_view bytes) {
+    auto &pty_ = session.pty;
+    auto &write_buffer_ = session.write_buffer;
+    auto &write_offset_ = session.write_offset;
     if (!pty_ || bytes.empty()) {
         return;
     }
@@ -911,10 +1165,14 @@ void LittyApp::queue_pty_write(std::string_view bytes) {
         write_offset_ = 0;
     }
     write_buffer_.append(bytes);
-    flush_pty();
+    flush_pty(session);
 }
 
-void LittyApp::flush_pty() {
+void LittyApp::flush_pty(Session &session) {
+    auto &pty_ = session.pty;
+    auto &write_buffer_ = session.write_buffer;
+    auto &write_offset_ = session.write_offset;
+    auto &write_timer_ = session.write_timer;
     if (!pty_) {
         write_buffer_.clear();
         write_offset_ = 0;
@@ -932,7 +1190,7 @@ void LittyApp::flush_pty() {
             continue;
         }
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            start_write_timer();
+            start_write_timer(session);
             return;
         }
         // The other end is gone; drop whatever is left.
@@ -943,17 +1201,20 @@ void LittyApp::flush_pty() {
     write_buffer_.clear();
     write_offset_ = 0;
     if (write_timer_) {
-        schedule_write_timer_stop();
+        schedule_write_timer_stop(session);
     }
 }
 
-void LittyApp::start_write_timer() {
+void LittyApp::start_write_timer(Session &session) {
+    auto &write_buffer_ = session.write_buffer;
+    auto &write_offset_ = session.write_offset;
+    auto &write_timer_ = session.write_timer;
     if (write_timer_ || app_ == nullptr) {
         return;
     }
-    auto timer = app_->add_timer(std::chrono::milliseconds(4),
-                                 std::chrono::milliseconds(4),
-                                 [this] { on_write_timer(); });
+    auto timer = app_->add_timer(
+        std::chrono::milliseconds(4), std::chrono::milliseconds(4),
+        [this, raw = &session] { on_write_timer(*raw); });
     if (!timer) {
         // Without a retry the unsent bytes cannot be delivered; dropping them
         // is better than growing the queue forever.
@@ -964,24 +1225,28 @@ void LittyApp::start_write_timer() {
     write_timer_.emplace(std::move(*timer));
 }
 
-void LittyApp::on_write_timer() {
-    flush_pty();
+void LittyApp::on_write_timer(Session &session) {
+    flush_pty(session);
 }
 
-void LittyApp::schedule_write_timer_stop() {
+void LittyApp::schedule_write_timer_stop(Session &session) {
+    auto &write_timer_ = session.write_timer;
+    auto &write_timer_stop_posted_ = session.write_timer_stop_posted;
     if (!write_timer_ || write_timer_stop_posted_ || app_ == nullptr) {
         return;
     }
     write_timer_stop_posted_ = true;
-    if (!app_->post(&LittyApp::timer_stop_task, this)) {
+    if (!app_->post(&LittyApp::timer_stop_task, &session)) {
         write_timer_stop_posted_ = false;
     }
 }
 
-void LittyApp::render(Canvas &canvas, const Snapshot &snap) {
+void LittyApp::render(Canvas &canvas, Session &session, const Snapshot &snap) {
     if (snap.cols != cols_ || snap.rows != rows_) {
         return;
     }
+    auto &blink_phase_ = session.blink_phase;
+    auto &preedit_ = session.preedit;
     // Cell backgrounds first.
     for (std::uint32_t row = 0; row < snap.rows; ++row) {
         for (const Cell &cell : snap.lines[row]) {
@@ -1241,44 +1506,49 @@ void LittyApp::draw_chrome(Canvas &canvas) {
         Rect{close_x - 5.5f, center_y - 0.75f, 11.0f, 1.5f}, glyph, 0.75f,
         -0.785398163f);
 
-    // Title tab on the left; the top bar is sized to host future tabs.
+    // Session tabs: one tab per terminal session; the active tab is
+    // highlighted and clicking a tab switches sessions.
     TextStyle title_style{};
     title_style.size = std::max(10.0f, theme_.font_size - 2.0f);
     title_style.line_height = std::max(14.0f, theme_.line_height - 4.0f);
-    title_style.color = to_color(theme_.foreground, 0.92f);
-    std::string label =
-        last_title_.empty() ? std::string{"litty"} : last_title_;
-    const float max_tab_width = std::max(
-        0.0f, window_width_ - 3.0f * control - 2.0f * theme_.padding);
-    const auto measure = [&](const std::string &text) {
-        const auto measured = canvas.measure_text(text, title_style);
-        return measured ? *measured : 0.0f;
-    };
-    float advance = measure(label);
-    while (!label.empty() && advance + 24.0f > max_tab_width) {
-        label.pop_back();
-        while (!label.empty() &&
-               (static_cast<unsigned char>(label.back()) & 0xc0u) ==
-                   0x80u) {
-            label.pop_back();
+    const float tab_top = 5.0f;
+    const float tab_height = top_height - tab_top;
+    const auto metrics = canvas.text_metrics(title_style);
+    for (const TabRect &tab : tab_rects()) {
+        if (tab.index >= sessions_.size()) {
+            continue;
         }
-        advance = measure(label);
-    }
-    if (advance + 24.0f <= max_tab_width) {
-        const float tab_width = advance + 24.0f;
-        const float tab_top = 5.0f;
-        const float tab_height = top_height - tab_top;
+        const bool is_active = tab.index == active_;
+        const Session &item = *sessions_[tab.index];
         (void)canvas.fill_rect_radii(
-            Rect{theme_.padding, tab_top, tab_width, tab_height},
-            to_color(theme_.background),
+            Rect{tab.x, tab_top, tab.width, tab_height},
+            to_color(theme_.background, is_active ? 1.0f : 0.45f),
             std::array<float, 4>{8.0f, 8.0f, 0.0f, 0.0f});
-        if (const auto metrics = canvas.text_metrics(title_style)) {
+        TextStyle style = title_style;
+        style.color = to_color(theme_.foreground, is_active ? 0.92f : 0.62f);
+        std::string label =
+            item.title.empty() ? std::string{"shell"} : item.title;
+        const auto measure = [&](const std::string &text) {
+            const auto measured = canvas.measure_text(text, style);
+            return measured ? *measured : 0.0f;
+        };
+        const float max_text = std::max(0.0f, tab.width - 20.0f);
+        float advance = measure(label);
+        while (!label.empty() && advance > max_text) {
+            label.pop_back();
+            while (!label.empty() &&
+                   (static_cast<unsigned char>(label.back()) & 0xc0u) ==
+                       0x80u) {
+                label.pop_back();
+            }
+            advance = measure(label);
+        }
+        if (metrics && !label.empty()) {
             const float baseline =
                 tab_top + tab_height -
                 (tab_height - metrics->line_height) * 0.5f -
                 metrics->descent;
-            (void)canvas.draw_text(theme_.padding + 12.0f, baseline, label,
-                                   title_style);
+            (void)canvas.draw_text(tab.x + 10.0f, baseline, label, style);
         }
     }
 
@@ -1338,13 +1608,15 @@ int LittyApp::run(const Options &options) {
     callbacks.focus = [this](bool focused) {
         const bool changed = focused_ != focused;
         focused_ = focused;
-        blink_phase_ = true;
-        if (!focused) {
-            preedit_.clear();
-            preedit_cursor_ = -1;
-        }
-        if (changed && terminal_ != nullptr) {
-            (void)terminal_->send_focus(focused);
+        if (Session *session = active_session(); session != nullptr) {
+            session->blink_phase = true;
+            if (!focused) {
+                session->preedit.clear();
+                session->preedit_cursor = -1;
+            }
+            if (changed && session->terminal != nullptr) {
+                (void)session->terminal->send_focus(focused);
+            }
         }
         if (window_) {
             (void)window_->request_frame();
@@ -1381,7 +1653,11 @@ int LittyApp::run(const Options &options) {
 
     lap_ = std::make_unique<Lap>();
     LapOps ops;
-    ops.write_pty = [this](std::string_view bytes) { queue_pty_write(bytes); };
+    ops.write_pty = [this](std::string_view bytes) {
+        if (Session *session = active_session(); session != nullptr) {
+            queue_pty_write(*session, bytes);
+        }
+    };
     ops.scroll = [this](const LapScrollCommand &command) {
         apply_scroll(command);
     };
@@ -1389,7 +1665,10 @@ int LittyApp::run(const Options &options) {
         apply_selection(command);
     };
     ops.status = [this] {
-        return terminal_ ? terminal_->status() : TerminalStatus{};
+        const Session *session = active_session();
+        return session != nullptr && session->terminal != nullptr
+                   ? session->terminal->status()
+                   : TerminalStatus{};
     };
     ops.authorization_requested =
         [this](const PendingAuthorization &authorization) {
