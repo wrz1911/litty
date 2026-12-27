@@ -41,6 +41,7 @@ using libliui::core::Application;
 using libliui::core::Backend;
 using libliui::core::Canvas;
 using libliui::core::Color;
+using libliui::core::DecorationMode;
 using libliui::core::EventFlag;
 using libliui::core::EventSource;
 using libliui::core::KeyEvent;
@@ -51,6 +52,7 @@ using libliui::core::TextInputEvent;
 using libliui::core::TextInputState;
 using libliui::core::TextStyle;
 using libliui::core::Window;
+using libliui::core::WindowState;
 using libliui::native::PtySession;
 using libliui::native::PtySessionOptions;
 
@@ -94,6 +96,8 @@ private:
     void on_paste(const PasteEvent &event);
     void on_text_input(const TextInputEvent &event);
     void on_blink_timer();
+    void draw_chrome(Canvas &canvas);
+    [[nodiscard]] float window_corner_radius() const;
     void copy_selection();
     void request_paste();
     [[nodiscard]] std::optional<std::pair<std::uint16_t, std::uint16_t>>
@@ -168,6 +172,11 @@ private:
     std::string preedit_;
     std::int32_t preedit_cursor_ = -1;
     std::string last_title_;
+    bool maximized_ = false;
+    bool fullscreen_ = false;
+    bool tiled_ = false;
+    std::string agent_status_;
+    std::optional<PendingAuthorization> pending_authorization_;
 };
 
 std::uint32_t LittyApp::cell_width_px() const {
@@ -218,7 +227,7 @@ void LittyApp::on_frame(Canvas &canvas) {
     if (!canvas.fill_rect(
             Rect{0.0f, 0.0f, size->width, size->height},
             to_color(theme_.background, background_alpha),
-            translucent ? theme_.corner_radius : 0.0f)) {
+            translucent ? window_corner_radius() : 0.0f)) {
         fail("could not fill the window background");
         return;
     }
@@ -244,7 +253,9 @@ void LittyApp::on_frame(Canvas &canvas) {
     const float usable_w =
         std::max(0.0f, size->width - 2.0f * theme_.padding);
     const float usable_h =
-        std::max(0.0f, size->height - 2.0f * theme_.padding);
+        std::max(0.0f, size->height - theme_.top_bar_height -
+                           theme_.bottom_bar_height -
+                           2.0f * theme_.padding);
     const int cols = std::clamp(
         static_cast<int>(std::floor(usable_w / cell_width_)), 1, 4096);
     const int rows = std::clamp(
@@ -254,7 +265,7 @@ void LittyApp::on_frame(Canvas &canvas) {
     // Centre the grid horizontally; the vertical anchor stays at the top.
     origin_x_ =
         std::floor(theme_.padding + (usable_w - cols * cell_width_) * 0.5f);
-    origin_y_ = std::floor(theme_.padding);
+    origin_y_ = std::floor(theme_.top_bar_height + theme_.padding);
 
     if (terminal_ == nullptr) {
         cols_ = new_cols;
@@ -305,8 +316,9 @@ void LittyApp::on_frame(Canvas &canvas) {
         state.h = static_cast<std::int32_t>(std::lround(cell_height_));
         (void)window_->set_text_input(state);
     }
-    render(canvas, snap);
     update_title();
+    render(canvas, snap);
+    draw_chrome(canvas);
     if (lap_ && lap_->active()) {
         LapGeometry geometry{};
         geometry.origin_x = origin_x_;
@@ -325,6 +337,21 @@ void LittyApp::on_frame(Canvas &canvas) {
 }
 
 void LittyApp::on_key(const KeyEvent &event) {
+    if (pending_authorization_) {
+        if (event.pressed) {
+            if (event.keysym == XKB_KEY_Return ||
+                event.keysym == XKB_KEY_KP_Enter) {
+                if (lap_) {
+                    (void)lap_->decide_authorization(true);
+                }
+            } else if (event.keysym == XKB_KEY_Escape) {
+                if (lap_) {
+                    (void)lap_->decide_authorization(false);
+                }
+            }
+        }
+        return;
+    }
     if (terminal_ == nullptr) {
         return;
     }
@@ -426,6 +453,70 @@ void LittyApp::apply_selection(const LapSelectionCommand &command) {
 
 void LittyApp::on_pointer(const PointerEvent &event) {
     if (terminal_ == nullptr) {
+        return;
+    }
+    if (window_) {
+        const bool press =
+            event.type == libliui::core::PointerEventType::press;
+        const bool left =
+            event.button == libliui::core::PointerButton::left;
+        if (press) {
+            const float control = theme_.control_width;
+            const float close_x = window_width_ - control;
+            const float maximize_x = close_x - control;
+            const float minimize_x = maximize_x - control;
+            if (left && event.y >= 0.0f &&
+                event.y < theme_.top_bar_height) {
+                if (event.x >= close_x) {
+                    request_exit(0);
+                    return;
+                }
+                if (event.x >= maximize_x) {
+                    (void)window_->toggle_maximize();
+                    return;
+                }
+                if (event.x >= minimize_x) {
+                    (void)window_->minimize();
+                    return;
+                }
+            }
+            if (left && !maximized_ && !fullscreen_ && !tiled_) {
+                std::uint32_t edges = 0;
+                if (event.x <= 6.0f) {
+                    edges |= LIBLIUI_CORE_WINDOW_RESIZE_EDGE_LEFT;
+                }
+                if (event.x >= window_width_ - 6.0f) {
+                    edges |= LIBLIUI_CORE_WINDOW_RESIZE_EDGE_RIGHT;
+                }
+                if (event.y <= 6.0f) {
+                    edges |= LIBLIUI_CORE_WINDOW_RESIZE_EDGE_TOP;
+                }
+                if (event.y >= window_height_ - 6.0f) {
+                    edges |= LIBLIUI_CORE_WINDOW_RESIZE_EDGE_BOTTOM;
+                }
+                if (edges != 0) {
+                    (void)window_->resize(edges);
+                    return;
+                }
+            }
+            if (left && event.y >= 0.0f &&
+                event.y < theme_.top_bar_height) {
+                if (event.click_count >= 2) {
+                    (void)window_->toggle_maximize();
+                } else {
+                    (void)window_->move();
+                }
+                return;
+            }
+        }
+        // The chrome bars belong to the window, not to the terminal grid;
+        // wheel events there must not scroll the terminal.
+        if (event.y < theme_.top_bar_height ||
+            event.y >= window_height_ - theme_.bottom_bar_height) {
+            return;
+        }
+    }
+    if (pending_authorization_) {
         return;
     }
     const bool tracking = terminal_->mouse_tracking();
@@ -630,6 +721,9 @@ void LittyApp::on_paste(const PasteEvent &event) {
     if (terminal_ == nullptr) {
         return;
     }
+    if (pending_authorization_) {
+        return;
+    }
     if (terminal_->paste(event.text) && window_) {
         (void)window_->request_frame();
     }
@@ -637,6 +731,9 @@ void LittyApp::on_paste(const PasteEvent &event) {
 
 void LittyApp::on_text_input(const TextInputEvent &event) {
     if (terminal_ == nullptr) {
+        return;
+    }
+    if (pending_authorization_) {
         return;
     }
     const std::uint32_t delete_before =
@@ -1013,6 +1110,120 @@ void LittyApp::render(Canvas &canvas, const Snapshot &snap) {
     }
 }
 
+float LittyApp::window_corner_radius() const {
+    const bool translucent = window_ && window_->background_blur_active();
+    if (!translucent || maximized_ || fullscreen_ || tiled_) {
+        return 0.0f;
+    }
+    return theme_.corner_radius;
+}
+
+void LittyApp::draw_chrome(Canvas &canvas) {
+    if (window_width_ <= 0.0f || window_height_ <= 0.0f) {
+        return;
+    }
+    const float top_height = theme_.top_bar_height;
+    const float bottom_height = theme_.bottom_bar_height;
+    const float radius = window_corner_radius();
+    const Color bar = to_color(theme_.bar_background);
+    (void)canvas.fill_rect_radii(
+        Rect{0.0f, 0.0f, window_width_, top_height}, bar,
+        std::array<float, 4>{radius, radius, 0.0f, 0.0f});
+    const float bottom_y = window_height_ - bottom_height;
+    (void)canvas.fill_rect_radii(
+        Rect{0.0f, bottom_y, window_width_, bottom_height}, bar,
+        std::array<float, 4>{0.0f, 0.0f, radius, radius});
+
+    const Color glyph = to_color(theme_.foreground, 0.88f);
+    const float control = theme_.control_width;
+    const float center_y = top_height * 0.5f;
+    const float close_x = window_width_ - control * 0.5f;
+    const float maximize_x = close_x - control;
+    const float minimize_x = maximize_x - control;
+    (void)canvas.fill_rect(
+        Rect{minimize_x - 5.0f, center_y - 0.75f, 10.0f, 1.5f}, glyph,
+        0.75f);
+    if (!maximized_) {
+        (void)canvas.stroke_rect(
+            Rect{maximize_x - 5.0f, center_y - 5.0f, 10.0f, 10.0f}, glyph,
+            1.0f, 1.4f);
+    } else {
+        (void)canvas.stroke_rect(
+            Rect{maximize_x - 5.0f, center_y - 3.0f, 8.0f, 8.0f}, glyph,
+            1.0f, 1.4f);
+        (void)canvas.fill_rect(
+            Rect{maximize_x - 3.0f, center_y - 5.0f, 8.5f, 1.3f}, glyph,
+            0.65f);
+        (void)canvas.fill_rect(
+            Rect{maximize_x + 4.0f, center_y - 5.0f,1.3f, 8.5f}, glyph,
+            0.65f);
+    }
+    (void)canvas.fill_rect_rotated(
+        Rect{close_x - 5.5f, center_y - 0.75f, 11.0f, 1.5f}, glyph, 0.75f,
+        0.785398163f);
+    (void)canvas.fill_rect_rotated(
+        Rect{close_x - 5.5f, center_y - 0.75f, 11.0f, 1.5f}, glyph, 0.75f,
+        -0.785398163f);
+
+    // Title tab on the left; the top bar is sized to host future tabs.
+    TextStyle title_style{};
+    title_style.size = std::max(10.0f, theme_.font_size - 2.0f);
+    title_style.line_height = std::max(14.0f, theme_.line_height - 4.0f);
+    title_style.color = to_color(theme_.foreground, 0.92f);
+    std::string label =
+        last_title_.empty() ? std::string{"litty"} : last_title_;
+    const float max_tab_width = std::max(
+        0.0f, window_width_ - 3.0f * control - 2.0f * theme_.padding);
+    const auto measure = [&](const std::string &text) {
+        const auto measured = canvas.measure_text(text, title_style);
+        return measured ? *measured : 0.0f;
+    };
+    float advance = measure(label);
+    while (!label.empty() && advance + 24.0f > max_tab_width) {
+        label.pop_back();
+        while (!label.empty() &&
+               (static_cast<unsigned char>(label.back()) & 0xc0u) ==
+                   0x80u) {
+            label.pop_back();
+        }
+        advance = measure(label);
+    }
+    if (advance + 24.0f <= max_tab_width) {
+        const float tab_width = advance + 24.0f;
+        const float tab_top = 5.0f;
+        const float tab_height = top_height - tab_top;
+        (void)canvas.fill_rect_radii(
+            Rect{theme_.padding, tab_top, tab_width, tab_height},
+            to_color(theme_.background),
+            std::array<float, 4>{8.0f, 8.0f, 0.0f, 0.0f});
+        if (const auto metrics = canvas.text_metrics(title_style)) {
+            const float baseline =
+                tab_top + tab_height -
+                (tab_height - metrics->line_height) * 0.5f -
+                metrics->descent;
+            (void)canvas.draw_text(theme_.padding + 12.0f, baseline, label,
+                                   title_style);
+        }
+    }
+
+    if (!agent_status_.empty()) {
+        TextStyle status_style{};
+        status_style.size = std::max(9.0f, theme_.font_size - 2.5f);
+        status_style.line_height = std::max(12.0f, theme_.line_height - 5.0f);
+        status_style.color = pending_authorization_.has_value()
+                                 ? to_color(theme_.cursor, 0.98f)
+                                 : to_color(theme_.foreground, 0.72f);
+        if (const auto metrics = canvas.text_metrics(status_style)) {
+            const float baseline =
+                bottom_y + bottom_height -
+                (bottom_height - metrics->line_height) * 0.5f -
+                metrics->descent;
+            (void)canvas.draw_text(theme_.padding, baseline, agent_status_,
+                                   status_style);
+        }
+    }
+}
+
 int LittyApp::run(const Options &options) {
     auto application = Application::create(Backend::Wayland);
     if (!application) {
@@ -1064,6 +1275,17 @@ int LittyApp::run(const Options &options) {
         }
     };
     callbacks.close = [this] { request_exit(0); };
+    callbacks.state = [this](const WindowState &state) {
+        const bool changed = maximized_ != state.maximized ||
+                             fullscreen_ != state.fullscreen ||
+                             tiled_ != state.tiled;
+        maximized_ = state.maximized;
+        fullscreen_ = state.fullscreen;
+        tiled_ = state.tiled;
+        if (changed && window_) {
+            (void)window_->request_frame();
+        }
+    };
 
     auto window = Window::create(
         *app_,
@@ -1074,6 +1296,7 @@ int LittyApp::run(const Options &options) {
         return 1;
     }
     window_ = std::make_unique<Window>(std::move(*window));
+    (void)window_->set_decoration_mode(DecorationMode::client_side);
     (void)window_->set_transparent(true);
     (void)window_->set_background_blur(true);
 
@@ -1089,8 +1312,27 @@ int LittyApp::run(const Options &options) {
     ops.status = [this] {
         return terminal_ ? terminal_->status() : TerminalStatus{};
     };
+    ops.authorization_requested =
+        [this](const PendingAuthorization &authorization) {
+            pending_authorization_ = authorization;
+            if (window_) {
+                (void)window_->request_frame();
+            }
+        };
+    ops.authorization_decided = [this](std::uint64_t, bool) {
+        pending_authorization_.reset();
+        if (window_) {
+            (void)window_->request_frame();
+        }
+    };
+    ops.agent_status = [this](std::string_view status) {
+        agent_status_.assign(status);
+        if (window_) {
+            (void)window_->request_frame();
+        }
+    };
     if (!lap_->start("0.1.0", options.agency_socket, *window_,
-                     std::move(ops))) {
+                     std::move(ops), options.agency_auto_allow)) {
         std::fprintf(stderr, "litty: %s\n", lap_->last_error().c_str());
         return 1;
     }

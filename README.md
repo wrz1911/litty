@@ -38,6 +38,15 @@
 - IME（text-input-v3）：光标矩形随终端光标更新；preedit 在光标处带下划线显示，
   commit / delete_before / delete_after 写入 PTY；LAP `input.inject` 支持 text/ime
   事件（可在无真实输入法时驱动测试）。
+- 窗口外观：客户端自绘（CSD）顶栏 38px——左侧标题 tab 区（预留未来多 tab）、右侧
+  自绘最小化/最大化或还原/关闭按钮；顶栏拖动移动、双击最大化、窗口边缘拖动调整大小；
+  底栏 24px 在终端网格之外显示 Agent 状态（未连接/已连接/正在操作/正在演示/访问请求），
+  不影响终端滚屏。
+- 运行期授权审批：`--agency SOCKET` 开启 LAP 时每个连接在 `session.hello` 前由用户
+  审批——底栏提示 + Enter 允许 / Esc 拒绝；同一请求在 AT-SPI 暴露 host-only
+  `Agent access request` dialog（`allow`/`deny` 动作，Agent 快照不可见）；客户端断开
+  自动清理；审批期间终端键盘/指针/粘贴输入被拦截（顶栏窗口控制仍可用）；开发/测试
+  可用 `--agency-auto-allow SOCKET` 自动全授权。
 - LAP（`--agency SOCKET`）：`litty.window` + `litty.terminal`（role=terminal，value/
   text.rects/caret/anchor）、`scroll` 动作（`delta`/`to`/`row` 以及 AT-SPI
   的 `type`/`start`/`end`/`to_point`）、`set_text_selection` 动作（caret/anchor
@@ -72,6 +81,12 @@
   PTY（本地选区）、焦点失去/得到（`CSI O`/`CSI I`）；助手退出后模式复位。
 - PNG 渲染：`render.snapshot` 的 `format:"png"` 返回 1440×900 RGBA PNG（inline 与
   artifact 两种传输均可解码），与 bgra8 经客户端转换的 PNG 逐像素一致；未知格式报错。
+- 运行期审批与窗口外观（bash 会话）：AT-SPI `allow` 批准首个连接；已授权会话注入
+  Enter/Esc 分别批准/拒绝；AT-SPI `deny` 拒绝（返回 `authorization denied`）；
+  待审批时底栏显示「Agent 访问请求（pid …）— Enter 允许 · Esc 拒绝」、Agent 快照不含
+  host-only 节点、窗口帧底栏有提示文字；客户端断开后提示自动清除；`terminal.run` 后
+  底栏显示「Agent 正在演示…」、输入注入显示「Agent 正在操作…」、2 秒后「Agent 已连接」；
+  自绘关闭按钮退出 litty；`--agency-auto-allow` 回归通过。
 - 外观与播报：窗口帧角点 alpha=0、内部 alpha=224（12px 圆角 + 0.88 不透明度）；
   AT-SPI 监听器收到 `hello-announce`(polite)、`Agent ran: …`(polite) 与
   `urgent`(assertive)，World seq 不变。
@@ -80,9 +95,8 @@
 
 ## 尚未实现
 
-圆角模糊区域、阴影/自绘装饰、
-Agent 独立 PTY 会话、运行期授权审批（当前为开发期 Grant）、
-性能验收等。
+圆角模糊区域、窗口阴影与装饰细化、
+Agent 独立 PTY 会话、性能验收等。
 
 ## 构建与运行
 
@@ -95,11 +109,13 @@ Agent 独立 PTY 会话、运行期授权审批（当前为开发期 Grant）、
 cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++
 cmake --build build
 ./build/litty                        # 普通运行
-./build/litty --agency /path.sock    # 同时开启 LAP socket
+./build/litty --agency /path.sock    # 开启 LAP socket；每个连接需 Enter/Esc 审批
+./build/litty --agency-auto-allow /path.sock  # 开发/测试：自动全授权
 ctest --test-dir build               # 无窗口终端模型/输入编码测试
 ```
 
 用 LAP 调试/观察（建议在带 Wayland 会话环境变量的终端里执行）：
+ （`--agency` 模式下每个新连接都要审批；脚本化调试请用 `--agency-auto-allow`。）
 
 ```sh
 python3 ../libliui/scripts/lap probe --app ./build/litty --pretty

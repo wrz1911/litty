@@ -11,12 +11,14 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -28,6 +30,22 @@ namespace {
 
 constexpr const char *kWindowNode = "litty.window";
 constexpr const char *kTerminalNode = "litty.terminal";
+constexpr const char *kConsentNode = "litty.consent";
+const char *const kConsentActions[] = {"allow", "deny"};
+const libliui_agency_action_desc kConsentActionDetails[] = {
+    {.struct_size = sizeof(libliui_agency_action_desc),
+     .name = "allow",
+     .description =
+         "Allow the pending agent connection with its requested capabilities",
+     .arguments_json = "{}",
+     .example_json = "{}"},
+    {.struct_size = sizeof(libliui_agency_action_desc),
+     .name = "deny",
+     .description = "Deny the pending agent connection",
+     .arguments_json = "{}",
+     .example_json = "{}"},
+};
+
 struct CodePointPos {
     std::uint16_t line = 0;
     std::uint16_t column = 0;
@@ -206,6 +224,25 @@ std::string truncate_utf8(std::string_view text, std::size_t max_bytes) {
     return std::string{text.substr(0, length)};
 }
 
+std::string capability_names(std::uint32_t capabilities) {
+    std::string out;
+    const auto add = [&](std::uint32_t bit, std::string_view name) {
+        if ((capabilities & bit) == 0) {
+            return;
+        }
+        if (!out.empty()) {
+            out += ", ";
+        }
+        out += name;
+    };
+    add(LIBLIUI_AGENCY_CAPABILITY_OBSERVE, "observe");
+    add(LIBLIUI_AGENCY_CAPABILITY_ACT, "act");
+    add(LIBLIUI_AGENCY_CAPABILITY_INPUT, "input");
+    add(LIBLIUI_AGENCY_CAPABILITY_COMMAND, "command");
+    add(LIBLIUI_AGENCY_CAPABILITY_RENDER, "render");
+    return out.empty() ? std::string{"none"} : out;
+}
+
 } // namespace
 
 struct Lap::Impl {
@@ -228,6 +265,20 @@ struct Lap::Impl {
     std::uint64_t frame_generation = 0;
     bool capture_wanted = false;
     bool capture_in_flight = false;
+    bool auto_allow = false;
+    bool server_enabled = false;
+    bool pending_active = false;
+    std::uint64_t pending_request_id = 0;
+    std::uint32_t pending_uid = 0;
+    std::uint32_t pending_pid = 0;
+    std::uint32_t pending_capabilities = 0;
+    std::string pending_profile;
+    std::optional<bool> deferred_decision;
+    std::string agent_status_text;
+    int last_activity_kind = 0; // 0 none, 1 operate, 2 present
+    std::chrono::steady_clock::time_point last_agent_activity{};
+    std::chrono::steady_clock::time_point last_client_poll{};
+    int cached_active_clients = 0;
 
     static libliui_result LIBLIUI_CALL handle_input(void *userdata,
                                                      const char *event_json);
@@ -244,6 +295,12 @@ struct Lap::Impl {
                                                       const char *args_json);
     [[nodiscard]] libliui_result announce(std::string_view message,
                                           bool assertive) const;
+    void poll_authorizations();
+    [[nodiscard]] libliui_result apply_pending_decision(bool allow);
+    void publish_consent_node(const PendingAuthorization &authorization);
+    void clear_consent_node();
+    void mark_agent_activity(int kind);
+    void refresh_agent_status();
 };
 
 libliui_result LIBLIUI_CALL Lap::Impl::handle_input(void *userdata,
@@ -258,6 +315,10 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_input(void *userdata,
             return LIBLIUI_RESULT_INVALID_ARGUMENT;
         }
         const std::string type = event.value("type", std::string{});
+        if (type == "key" || type == "pointer" || type == "text" ||
+            type == "ime") {
+            self->mark_agent_activity(1);
+        }
         if (type == "focus") {
             if (self->window == nullptr) {
                 return LIBLIUI_RESULT_INVALID_STATE;
@@ -569,6 +630,11 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
         if (!is_run && !is_write && !is_status && !is_announce) {
             return LIBLIUI_RESULT_UNSUPPORTED;
         }
+        if (is_run) {
+            self->mark_agent_activity(2);
+        } else if (is_write) {
+            self->mark_agent_activity(1);
+        }
         const auto args = nlohmann::json::parse(args_json);
         if (!args.is_object()) {
             return LIBLIUI_RESULT_INVALID_ARGUMENT;
@@ -617,6 +683,9 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
                 {"mouse_format", status.mouse_format},
                 {"mouse_shift_capture", status.mouse_shift_capture},
                 {"focus_reporting", status.focus_reporting},
+                {"authorization_pending", self->pending_active},
+                {"authorization_auto_allow", self->auto_allow},
+                {"agent_status", self->agent_status_text},
                 {"keyboard_flags", status.keyboard_flags},
                 {"cursor",
                  {{"x", status.cursor_x},
@@ -692,6 +761,181 @@ libliui_result Lap::Impl::announce(std::string_view message,
     return announced;
 }
 
+void Lap::Impl::publish_consent_node(
+    const PendingAuthorization &authorization) {
+    if (world == nullptr) {
+        return;
+    }
+    const std::string description =
+        "Agent process " + std::to_string(authorization.pid) + " (uid " +
+        std::to_string(authorization.uid) + ") requests profile " +
+        authorization.profile + " with capabilities: " +
+        authorization.capability_names +
+        ". Press Enter to allow or Escape to deny.";
+    libliui_agency_node_desc node{};
+    node.struct_size = static_cast<std::uint32_t>(sizeof(node));
+    node.id = kConsentNode;
+    node.parent = kWindowNode;
+    node.role = "dialog";
+    node.name = "Agent access request";
+    node.description = description.c_str();
+    node.help_text =
+        "Enter allows, Escape denies; AT-SPI actions: allow, deny";
+    node.bounds[2] = static_cast<double>(last_geometry.window_width);
+    node.bounds[3] = static_cast<double>(last_geometry.window_height);
+    node.flags = LIBLIUI_AGENCY_NODE_HOST_ONLY;
+    node.actions = kConsentActions;
+    node.action_count = 2;
+    node.action_details = kConsentActionDetails;
+    node.action_detail_count = 2;
+    if (libliui_agency_world_set_node(world, &node) != LIBLIUI_RESULT_OK) {
+        error = "could not publish the authorization request node";
+    }
+}
+
+void Lap::Impl::clear_consent_node() {
+    if (world != nullptr) {
+        (void)libliui_agency_world_remove_node(world, kConsentNode);
+    }
+}
+
+void Lap::Impl::mark_agent_activity(int kind) {
+    last_activity_kind = kind;
+    last_agent_activity = std::chrono::steady_clock::now();
+}
+
+libliui_result Lap::Impl::apply_pending_decision(bool allow) {
+    if (!pending_active || host == nullptr) {
+        return LIBLIUI_RESULT_INVALID_STATE;
+    }
+    const std::uint64_t request_id = pending_request_id;
+    const libliui_result decided = libliui_agency_host_decide_authorization(
+        host, request_id,
+        allow ? LIBLIUI_AGENCY_AUTHORIZATION_ALLOW
+              : LIBLIUI_AGENCY_AUTHORIZATION_DENY,
+        allow ? pending_capabilities : 0u);
+    pending_active = false;
+    pending_request_id = 0;
+    pending_uid = 0;
+    pending_pid = 0;
+    pending_capabilities = 0;
+    pending_profile.clear();
+    clear_consent_node();
+    if (decided == LIBLIUI_RESULT_OK) {
+        (void)announce(allow ? "Agent 访问已允许" : "Agent 访问已拒绝", false);
+    } else if (decided == LIBLIUI_RESULT_INVALID_STATE) {
+        (void)announce("Agent 访问请求已过期", false);
+    }
+    if (ops.authorization_decided) {
+        ops.authorization_decided(request_id,
+                                  decided == LIBLIUI_RESULT_OK && allow);
+    }
+    return decided;
+}
+
+void Lap::Impl::poll_authorizations() {
+    if (host == nullptr || auto_allow || pending_active ||
+        !ops.authorization_requested) {
+        return;
+    }
+    libliui_agency_authorization *authorization = nullptr;
+    const libliui_result polled =
+        libliui_agency_host_next_authorization(host, &authorization);
+    if (polled != LIBLIUI_RESULT_OK || authorization == nullptr) {
+        if (authorization != nullptr) {
+            libliui_agency_authorization_destroy(authorization);
+        }
+        return;
+    }
+    PendingAuthorization pending;
+    pending.request_id = authorization->request_id;
+    pending.uid = authorization->peer.uid;
+    pending.pid = authorization->peer.pid;
+    pending.profile = std::string(
+        authorization->profile,
+        strnlen(authorization->profile, sizeof(authorization->profile)));
+    pending.capabilities = authorization->requested_capabilities;
+    pending.capability_names = capability_names(pending.capabilities);
+    libliui_agency_authorization_destroy(authorization);
+
+    pending_active = true;
+    pending_request_id = pending.request_id;
+    pending_uid = pending.uid;
+    pending_pid = pending.pid;
+    pending_capabilities = pending.capabilities;
+    pending_profile = pending.profile;
+    publish_consent_node(pending);
+    const std::string message =
+        "Agent 访问请求，来自 pid " + std::to_string(pending.pid) +
+        "。按 Enter 允许，按 Esc 拒绝。";
+    (void)announce(message, true);
+    ops.authorization_requested(pending);
+}
+
+void Lap::Impl::refresh_agent_status() {
+    const auto now = std::chrono::steady_clock::now();
+    const bool recent =
+        last_activity_kind != 0 &&
+        now - last_agent_activity < std::chrono::seconds(2);
+    if (server_enabled && host != nullptr &&
+        now - last_client_poll > std::chrono::milliseconds(250)) {
+        last_client_poll = now;
+        libliui_agency_client_info *clients = nullptr;
+        std::uint32_t count = 0;
+        int active = 0;
+        int pending = 0;
+        if (libliui_agency_host_list_clients(host, &clients, &count) ==
+                LIBLIUI_RESULT_OK &&
+            clients != nullptr) {
+            for (std::uint32_t i = 0; i < count; ++i) {
+                if (clients[i].state ==
+                    LIBLIUI_AGENCY_CLIENT_STATE_ACTIVE) {
+                    ++active;
+                } else if (clients[i].state ==
+                           LIBLIUI_AGENCY_CLIENT_STATE_PENDING) {
+                    ++pending;
+                }
+            }
+            libliui_agency_client_info_array_destroy(clients);
+        }
+        cached_active_clients = active;
+        if (pending_active && pending == 0 &&
+            !deferred_decision.has_value()) {
+            // The asking client disconnected while the prompt was open.
+            const std::uint64_t expired_id = pending_request_id;
+            pending_active = false;
+            pending_request_id = 0;
+            pending_uid = 0;
+            pending_pid = 0;
+            pending_capabilities = 0;
+            pending_profile.clear();
+            clear_consent_node();
+            (void)announce("Agent 访问请求已过期", false);
+            if (ops.authorization_decided) {
+                ops.authorization_decided(expired_id, false);
+            }
+        }
+    }
+    std::string status;
+    if (pending_active) {
+        status = "Agent 访问请求（pid " + std::to_string(pending_pid) +
+                 "）— Enter 允许 · Esc 拒绝";
+    } else if (recent) {
+        status = last_activity_kind == 2 ? "Agent 正在演示…"
+                                         : "Agent 正在操作…";
+    } else if (cached_active_clients > 0) {
+        status = "Agent 已连接";
+    } else if (server_enabled) {
+        status = "Agent 未连接";
+    }
+    if (status != agent_status_text) {
+        agent_status_text = status;
+        if (ops.agent_status) {
+            ops.agent_status(agent_status_text);
+        }
+    }
+}
+
 namespace {
 
 int line_of_offset(const std::string &value, std::uint64_t offset) {
@@ -733,7 +977,21 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_action(void *userdata,
         args_json == nullptr) {
         return LIBLIUI_RESULT_INVALID_ARGUMENT;
     }
-    if (std::strcmp(node, "litty.terminal") != 0) {
+    if (std::strcmp(node, kConsentNode) == 0) {
+        const bool allow = std::strcmp(action, "allow") == 0;
+        const bool deny = std::strcmp(action, "deny") == 0;
+        if (!allow && !deny) {
+            return LIBLIUI_RESULT_UNSUPPORTED;
+        }
+        if (!self->pending_active) {
+            return LIBLIUI_RESULT_INVALID_STATE;
+        }
+        if (!self->deferred_decision.has_value()) {
+            self->deferred_decision.emplace(allow);
+        }
+        return LIBLIUI_RESULT_OK;
+    }
+    if (std::strcmp(node, kTerminalNode) != 0) {
         return LIBLIUI_RESULT_UNSUPPORTED;
     }
     const bool is_scroll = std::strcmp(action, "scroll") == 0;
@@ -929,7 +1187,7 @@ Lap::~Lap() {
 }
 
 bool Lap::start(std::string_view app_version, std::string_view socket_path,
-                libliui::core::Window &window, LapOps ops) {
+                libliui::core::Window &window, LapOps ops, bool auto_allow) {
     Impl &impl = *impl_;
     if (impl.host != nullptr) {
         return true;
@@ -938,6 +1196,8 @@ bool Lap::start(std::string_view app_version, std::string_view socket_path,
     impl.ops = std::move(ops);
     impl.app_version.assign(app_version);
     impl.socket_path.assign(socket_path);
+    impl.auto_allow = auto_allow;
+    impl.server_enabled = !impl.socket_path.empty();
 
     libliui_agency_grant grant{};
     grant.struct_size = static_cast<std::uint32_t>(sizeof(grant));
@@ -954,6 +1214,8 @@ bool Lap::start(std::string_view app_version, std::string_view socket_path,
         impl.socket_path.empty() ? nullptr : impl.socket_path.c_str();
     server.grant = &grant;
     server.max_clients = 8;
+    server.flags =
+        auto_allow ? 0u : LIBLIUI_AGENCY_SERVER_AUTHORIZE_AT_HELLO;
 
     libliui_agency_host_desc host_desc{};
     host_desc.struct_size = static_cast<std::uint32_t>(sizeof(host_desc));
@@ -1029,8 +1291,9 @@ bool Lap::start(std::string_view app_version, std::string_view socket_path,
     status_command.name = "terminal.status";
     status_command.description =
         "Report terminal dimensions, scrollback position, active screen, "
-        "mouse tracking mode/format/shift capture, focus reporting, keyboard "
-        "flags, cursor and title";
+        "mouse tracking mode/format/shift capture, focus reporting, runtime "
+        "authorization state, agent status text, keyboard flags, cursor and "
+        "title";
     status_command.arguments_json = kNoArgs;
     status_command.example_json = kNoArgs;
     static constexpr char kAnnounceArgs[] =
@@ -1064,6 +1327,7 @@ bool Lap::start(std::string_view app_version, std::string_view socket_path,
         impl.error = "could not register the terminal command handler";
         return false;
     }
+    impl.refresh_agent_status();
     return true;
 }
 
@@ -1080,7 +1344,26 @@ void Lap::tick() {
     if (impl_ == nullptr || impl_->host == nullptr) {
         return;
     }
-    (void)libliui_agency_host_tick(impl_->host);
+    Impl &impl = *impl_;
+    if (impl.deferred_decision.has_value()) {
+        const bool allow = *impl.deferred_decision;
+        impl.deferred_decision.reset();
+        (void)impl.apply_pending_decision(allow);
+    }
+    (void)libliui_agency_host_tick(impl.host);
+    impl.poll_authorizations();
+    impl.refresh_agent_status();
+}
+
+bool Lap::has_pending_authorization() const noexcept {
+    return impl_ != nullptr && impl_->pending_active;
+}
+
+libliui_result Lap::decide_authorization(bool allow) {
+    if (impl_ == nullptr || !impl_->pending_active) {
+        return LIBLIUI_RESULT_INVALID_STATE;
+    }
+    return impl_->apply_pending_decision(allow);
 }
 
 void Lap::capture_if_requested() {

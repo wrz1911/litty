@@ -234,11 +234,14 @@ LAP 即 libliui Agency Protocol。
 ## 7. 待决问题（继续沟通）
 
 1. 连字默认开还是关（倾向 v1 默认关，保证逐格清晰与可预期）。
-2. 窗口形态：无标题栏"内容即窗口"或极简自绘标题栏（需在 KWin 下验证无边框手势）。
+2. 窗口形态：已定——自绘 CSD 顶栏（最小化/最大化/关闭，左侧预留 tab 区）与底栏
+   （Agent 状态），不再采用无边框"内容即窗口"。
 3. 回滚字节预算的具体默认值。
 4. 【后期】设置形态与范围：配置文件为权威还是提供图形设置界面；哪些行为项需要可覆盖
    （回滚预算、字体回退、TERM 等）。
-5. LAP 的默认授权策略，以及"Agent 正在操作"的可见提示形式。
+5. 已定（2026-12-28）：LAP 默认在 `session.hello` 时逐连接向用户请求授权（底栏提示 +
+   Enter/Esc，AT-SPI dialog 提供 allow/deny），开发可用 `--agency-auto-allow`；
+   "Agent 正在操作/正在演示"以底栏状态文本呈现。
 6. 是否需要合成粗/斜体（回退字体可能缺斜体；JetBrains Mono 本身有真实斜体）。
 7. libliui 缺口的补齐顺序与范围。
 
@@ -265,6 +268,14 @@ LAP 即 libliui Agency Protocol。
   经 libghostty-vt 鼠标编码器按 X10/UTF-8/SGR/Urxvt/SGR-Pixels 输出；Shift 默认
   旁路回本地选区/滚动（XTSHIFTESCAPE 可捕获）；DECSET 1004 焦点上报 `CSI I/O`；
   `terminal.status` 报告 mouse_mode/mouse_format/mouse_shift_capture/focus_reporting。
+- **窗口外观与 Agent 状态栏**：CSD 自绘顶栏（38px：左侧标题 tab 区留给未来多 tab，
+  右侧最小化/最大化或还原/关闭；顶栏拖动、双击最大化、边缘 resize）；底栏（24px）
+  位于终端网格之外，显示 Agent 状态（未连接/已连接/正在操作/正在演示/访问请求），
+  不参与滚屏与终端选区。
+- **运行期授权审批**：`--agency SOCKET` 时每个 LAP 连接在 `session.hello` 前进入审批；
+  底栏提示 + Enter 允许 / Esc 拒绝；同一请求投影为 host-only `Agent access request`
+  dialog（AT-SPI allow/deny 动作，Agent 快照不可见）；客户端断开自动清理；开发测试用
+  `--agency-auto-allow SOCKET` 自动全授权。
 - **LAP World 与 Agent PTY 接口**：`--agency SOCKET`；`litty.window` + `litty.terminal`
   （role=terminal，value/text.rects/caret/anchor 来自 `libliui_agency_text_surface_*`）；
   `terminal.run` / `terminal.write` 直接写 PTY；`input.inject` 键/指针/文本/IME/焦点注入；
@@ -288,12 +299,16 @@ LAP 即 libliui Agency Protocol。
   Shift 旁路、`CSI O/I` 焦点事件，退出后模式复位）。
   PNG 渲染经 LAP 验证：`format:"png"` 的 inline/artifact 结果均解码为 1440×900 RGBA，
   并与 bgra8 经客户端转换的 PNG 逐像素一致。
+  运行期审批与窗口外观：AT-SPI allow/deny 与键盘 Enter/Esc 批准或拒绝连接（拒绝返回
+  `authorization denied`）；待审批时 Host-only 对话节点仅出现在 AT-SPI、底栏显示访问
+  请求且窗口帧有提示文字；客户端断开自动清除；底栏「正在演示/正在操作/已连接」状态
+  随活动切换；自绘关闭按钮退出应用；`--agency-auto-allow` 回归通过。
 - **验证手段**：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI
   客户端；渲染验证用 LAP `render.snapshot` 取本窗口帧，无需全屏截图。
 - **独有差异点（当前市面终端不具备）**：Agent 直接操作 PTY（非键鼠模拟），且其输入
   回显与输出与人类输入共享同一屏幕、同一 World、同一 AT-SPI 投影。
-- **尚未实现**：圆角模糊区域、阴影/自绘装饰、Agent 独立 PTY
-  会话、运行期授权审批（当前开发期静态 Grant）、性能验收。
+- **尚未实现**：圆角模糊区域、窗口阴影与装饰细化、Agent 独立 PTY
+  会话、性能验收。
 
 ---
 

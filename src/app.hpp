@@ -6,6 +6,9 @@ namespace litty {
 
 struct Options {
     std::string agency_socket;
+    // Development/testing: grant LAP clients full authority on connect
+    // instead of asking for the runtime hello authorization.
+    bool agency_auto_allow = false;
 };
 
 // Run the terminal application until its window closes or the shell exits.

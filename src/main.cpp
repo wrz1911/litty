@@ -13,10 +13,21 @@ int main(int argc, char **argv) {
                 return 2;
             }
             options.agency_socket = argv[++i];
+        } else if (argument == "--agency-auto-allow") {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr,
+                             "litty: --agency-auto-allow needs a socket path\n");
+                return 2;
+            }
+            options.agency_socket = argv[++i];
+            options.agency_auto_allow = true;
         } else if (argument == "--help" || argument == "-h") {
             std::fprintf(stderr,
-                         "usage: litty [--agency SOCKET]\n"
-                         "  --agency SOCKET  expose the LAP agent socket at SOCKET\n");
+                         "usage: litty [--agency SOCKET | --agency-auto-allow SOCKET]\n"
+                         "  --agency SOCKET            expose the LAP agent socket; each client\n"
+                         "                             asks for runtime approval (Enter allow, Esc deny)\n"
+                         "  --agency-auto-allow SOCKET expose the LAP agent socket with automatic\n"
+                         "                             full authorization (development and testing)\n");
             return 0;
         } else {
             std::fprintf(stderr, "litty: unknown argument: %s\n",

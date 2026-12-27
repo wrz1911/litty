@@ -6,6 +6,8 @@
 #include <string>
 #include <string_view>
 
+#include <libliui/core/error.h>
+
 #include "terminal.hpp"
 
 namespace libliui::core {
@@ -23,6 +25,16 @@ struct LapGeometry {
     float window_height = 0.0f;
     std::uint16_t cols = 0;
     std::uint16_t rows = 0;
+};
+
+// One LAP client waiting for the user's runtime hello authorization.
+struct PendingAuthorization {
+    std::uint64_t request_id = 0;
+    std::uint32_t uid = 0;
+    std::uint32_t pid = 0;
+    std::string profile{};
+    std::uint32_t capabilities = 0;
+    std::string capability_names{}; // display form, e.g. "observe, act, ..."
 };
 
 enum class LapScrollKind {
@@ -53,6 +65,12 @@ struct LapOps {
     std::function<void(const LapScrollCommand &)> scroll;
     std::function<void(const LapSelectionCommand &)> select;
     std::function<TerminalStatus()> status;
+    // Runtime authorization: a client is waiting for the user's decision.
+    std::function<void(const PendingAuthorization &)> authorization_requested;
+    std::function<void(std::uint64_t request_id, bool allowed)>
+        authorization_decided;
+    // Human-readable bottom-bar agent status (empty when LAP is off).
+    std::function<void(std::string_view)> agent_status;
 };
 
 // The shared World of litty: LAP (agent) and AT-SPI (accessibility) observe
@@ -67,7 +85,7 @@ public:
 
     [[nodiscard]] bool start(
         std::string_view app_version, std::string_view socket_path,
-        libliui::core::Window &window, LapOps ops);
+        libliui::core::Window &window, LapOps ops, bool auto_allow = false);
     [[nodiscard]] bool active() const noexcept;
     [[nodiscard]] bool atspi_available() const noexcept;
 
@@ -84,6 +102,12 @@ public:
     // pending, asks the window to capture the next frame (the window's own
     // frame only; never a desktop screenshot).
     void capture_if_requested();
+
+    // Decide the pending hello authorization (Enter/Esc, or the consent
+    // node's AT-SPI allow/deny actions). Returns OK when a pending request
+    // was decided; INVALID_STATE when none is pending.
+    [[nodiscard]] libliui_result decide_authorization(bool allow);
+    [[nodiscard]] bool has_pending_authorization() const noexcept;
 
     [[nodiscard]] const std::string &last_error() const noexcept;
 
