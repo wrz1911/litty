@@ -261,9 +261,13 @@ LAP 即 libliui Agency Protocol。
 - **IME**：text-input-v3 光标矩形跟随终端光标；preedit 在光标处带下划线显示；
   commit/delete_before/delete_after 写入 PTY；LAP `input.inject` 的 text/ime 可驱动
   同一路径。
+- **鼠标与焦点上报（TUI 兼容）**：DECSET 1000/1002/1003 的按下/松开/拖拽/滚轮
+  经 libghostty-vt 鼠标编码器按 X10/UTF-8/SGR/Urxvt/SGR-Pixels 输出；Shift 默认
+  旁路回本地选区/滚动（XTSHIFTESCAPE 可捕获）；DECSET 1004 焦点上报 `CSI I/O`；
+  `terminal.status` 报告 mouse_mode/mouse_format/mouse_shift_capture/focus_reporting。
 - **LAP World 与 Agent PTY 接口**：`--agency SOCKET`；`litty.window` + `litty.terminal`
   （role=terminal，value/text.rects/caret/anchor 来自 `libliui_agency_text_surface_*`）；
-  `terminal.run` / `terminal.write` 直接写 PTY；`input.inject` 键/指针/文本/IME 注入；
+  `terminal.run` / `terminal.write` 直接写 PTY；`input.inject` 键/指针/文本/IME/焦点注入；
   `scroll` / `set_text_selection` World 动作（带 `action_details` 参数 schema
   与示例自描述，libliui f41f7d4）；`terminal.status`（滚动条/光标/
   活动屏幕/键盘模式）；`terminal.announce` 与 Agent 命令自动 polite 播报
@@ -279,6 +283,8 @@ LAP 即 libliui Agency Protocol。
   Ctrl+Shift+C/V 剪贴板粘贴验证；透明+模糊协议请求、窗口帧背景 alpha 与光标闪烁
   帧差分验证；`zwp_text_input_v3` 启用/光标矩形协议与 IME commit/preedit/删除验证；
   圆角窗口帧（角点 alpha=0/内部 224）与 AT-SPI 公告（polite/assertive、不改 seq）验证。
+  鼠标/焦点上报经原始模式助手与 LAP 注入验证（SGR 按下/松开、滚轮 64、Ctrl 修饰、
+  Shift 旁路、`CSI O/I` 焦点事件，退出后模式复位）。
 - **验证手段**：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI
   客户端；渲染验证用 LAP `render.snapshot` 取本窗口帧，无需全屏截图。
 - **独有差异点（当前市面终端不具备）**：Agent 直接操作 PTY（非键鼠模拟），且其输入

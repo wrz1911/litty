@@ -23,6 +23,10 @@
   faint/inverse/invisible、strikethrough/overline、四种光标样式、盒线/块字符过程绘制。
 - 键盘：经 libghostty-vt KeyEncoder（含 Kitty 键盘协议 flags、app cursor keys、
   modifyOtherKeys）；Tab 补全、方向键/Home/End/F 键、Ctrl/Alt 组合。
+- 鼠标上报（TUI 兼容）：DECSET 1000/1002/1003，输出格式 X10/UTF-8/SGR/URxvt/
+  SGR-Pixels 由 libghostty-vt 鼠标编码器生成；滚轮编码为按钮 4/5，拖拽携带按住的
+  按钮；Shift 默认旁路回本地选区/滚动（XTSHIFTESCAPE 可捕获）。
+- 焦点上报：DECSET 1004 开启时窗口焦点变化向 PTY 发送 `CSI I`/`CSI O`。
 - 窗口标题跟随（OSC 0/2）、resize 重排、光标位置/形状。
 - 滚轮回滚：鼠标滚轮、Shift+PageUp/PageDown、LAP/AT-SPI `scroll` World 动作；
   `terminal.status` 报告滚动条位置/光标/活动屏幕/键盘模式。
@@ -38,7 +42,7 @@
   text.rects/caret/anchor）、`scroll` 动作（`delta`/`to`/`row` 以及 AT-SPI
   的 `type`/`start`/`end`/`to_point`）、`set_text_selection` 动作（caret/anchor
   为 UTF-8 字节偏移；两个动作均带 `action_details`：说明、JSON Schema 参数与示例，
-  可从 `observe.snapshot` 直接发现参数约定）、`input.inject` 键/指针/文本/IME 注入、
+  可从 `observe.snapshot` 直接发现参数约定）、`input.inject` 键/指针/文本/IME/焦点注入、
   `terminal.run`/`terminal.write` 直接 PTY 命令、`terminal.status`、
   `terminal.announce`（polite/assertive 屏幕阅读器公告，Agent 执行
   `terminal.run` 时自动 polite 播报）、`render.snapshot`（仅 litty 自己窗口帧，bgra8）。
@@ -62,6 +66,9 @@
 - IME：`WAYLAND_DEBUG` 确认 `zwp_text_input_v3` enable 与 `set_cursor_rectangle`；
   LAP 注入 text/ime 验证 commit、preedit（窗口帧确认 `ni` 带下划线）、`你` 提交与
   delete_before；启用 IME 后键盘输入仍正常。
+- 鼠标/焦点上报：bash 会话中原始模式助手开启 1000/1006/1004；LAP 注入左键按下/
+  松开（SGR `0;5;3M`/`m`）、滚轮（按钮 64）、Ctrl 修饰点击、Shift 点击不发给
+  PTY（本地选区）、焦点失去/得到（`CSI O`/`CSI I`）；助手退出后模式复位。
 - 外观与播报：窗口帧角点 alpha=0、内部 alpha=224（12px 圆角 + 0.88 不透明度）；
   AT-SPI 监听器收到 `hello-announce`(polite)、`Agent ran: …`(polite) 与
   `urgent`(assertive)，World seq 不变。

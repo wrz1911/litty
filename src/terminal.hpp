@@ -74,6 +74,30 @@ struct KeyInput {
     std::string_view text{};
 };
 
+// Per-frame pointer-to-cell context for Ghostty's mouse encoder. All values
+// are window-content logical pixels; cell dimensions must be non-zero.
+struct MouseGeometry {
+    float screen_width = 1.0f;
+    float screen_height = 1.0f;
+    float cell_width = 1.0f;
+    float cell_height = 1.0f;
+    float origin_x = 0.0f;
+    float origin_y = 0.0f;
+    float padding_right = 0.0f;
+    float padding_bottom = 0.0f;
+};
+
+// One normalized pointer event. Button: 0 none, 1 left, 2 right, 3 middle,
+// 4 wheel up, 5 wheel down. Button and mods use libghostty-vt's values.
+struct MouseInput {
+    enum class Action : std::uint8_t { press, release, motion };
+    Action action = Action::motion;
+    std::uint32_t button = 0;
+    std::uint32_t mods = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
 // A read-only view of terminal state for observation (LAP status command and
 // scroll-position reporting). Scroll offsets use the scrollbar row space.
 struct TerminalStatus {
@@ -86,6 +110,10 @@ struct TerminalStatus {
     std::uint64_t scrollbar_len = 0;
     bool alternate_screen = false;
     bool mouse_tracking = false;
+    std::string mouse_mode = "none";   // none|x10|normal|button|any
+    std::string mouse_format = "x10";  // x10|utf8|sgr|urxvt|sgr_pixels
+    bool mouse_shift_capture = false;  // XTSHIFTESCAPE (CSI > Ps s)
+    bool focus_reporting = false;      // DEC mode 1004
     std::uint8_t keyboard_flags = 0;
     std::uint16_t cursor_x = 0;
     std::uint16_t cursor_y = 0;
@@ -113,6 +141,16 @@ public:
     [[nodiscard]] Snapshot snapshot();
     [[nodiscard]] std::vector<std::uint8_t> encode_key(const KeyInput &input);
     [[nodiscard]] TerminalStatus status() const;
+    [[nodiscard]] bool mouse_tracking() const;
+    [[nodiscard]] bool mouse_shift_capture() const;
+    [[nodiscard]] bool focus_reporting() const;
+    // Encode one mouse event for the PTY from the terminal's current tracking
+    // mode and output format. Empty when the mode does not report it.
+    [[nodiscard]] std::string encode_mouse(const MouseInput &input,
+                                           const MouseGeometry &geometry);
+    // Send focus gained/lost when DEC mode 1004 is enabled and the write-back
+    // callback is set. Returns true when bytes were handed to the callback.
+    bool send_focus(bool focused);
 
     // Scroll the viewport through scrollback. Negative rows reveal older
     // content (up); positive rows move toward the active area (down).
@@ -150,6 +188,8 @@ private:
     GhosttyRenderStateRowCells row_cells_ = nullptr;
     GhosttyKeyEncoder encoder_ = nullptr;
     GhosttyKeyEvent key_event_ = nullptr;
+    GhosttyMouseEncoder mouse_encoder_ = nullptr;
+    GhosttyMouseEvent mouse_event_ = nullptr;
     GhosttyFormatter formatter_ = nullptr;
     Theme theme_{};
     std::function<void(std::string_view)> write_pty_{};

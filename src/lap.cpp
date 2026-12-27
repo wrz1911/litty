@@ -210,6 +210,21 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_input(void *userdata,
             return LIBLIUI_RESULT_INVALID_ARGUMENT;
         }
         const std::string type = event.value("type", std::string{});
+        if (type == "focus") {
+            if (self->window == nullptr) {
+                return LIBLIUI_RESULT_INVALID_STATE;
+            }
+            if (!event.contains("focused") ||
+                !event["focused"].is_boolean()) {
+                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            }
+            const auto injected =
+                self->window->inject_focus(event["focused"].get<bool>());
+            if (!injected) {
+                return injected.error().code;
+            }
+            return LIBLIUI_RESULT_OK;
+        }
         if (type == "pointer") {
             if (self->window == nullptr) {
                 return LIBLIUI_RESULT_INVALID_STATE;
@@ -537,6 +552,10 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
                 {"scrollback_rows", status.scrollback_rows},
                 {"alternate_screen", status.alternate_screen},
                 {"mouse_tracking", status.mouse_tracking},
+                {"mouse_mode", status.mouse_mode},
+                {"mouse_format", status.mouse_format},
+                {"mouse_shift_capture", status.mouse_shift_capture},
+                {"focus_reporting", status.focus_reporting},
                 {"keyboard_flags", status.keyboard_flags},
                 {"cursor",
                  {{"x", status.cursor_x},
@@ -949,7 +968,8 @@ bool Lap::start(std::string_view app_version, std::string_view socket_path,
     status_command.name = "terminal.status";
     status_command.description =
         "Report terminal dimensions, scrollback position, active screen, "
-        "mouse tracking, keyboard flags, cursor and title";
+        "mouse tracking mode/format/shift capture, focus reporting, keyboard "
+        "flags, cursor and title";
     status_command.arguments_json = kNoArgs;
     status_command.example_json = kNoArgs;
     static constexpr char kAnnounceArgs[] =

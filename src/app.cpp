@@ -158,6 +158,10 @@ private:
     float origin_y_ = 0.0f;
     float scale_ = 1.0f;
     float scroll_accum_ = 0.0f;
+    float mouse_scroll_accum_ = 0.0f;
+    std::uint32_t mouse_button_ = 0;
+    float window_width_ = 0.0f;
+    float window_height_ = 0.0f;
     bool selecting_ = false;
     std::uint16_t select_anchor_row_ = 0;
     std::uint16_t select_anchor_col_ = 0;
@@ -204,6 +208,8 @@ void LittyApp::on_frame(Canvas &canvas) {
     if (!size) {
         return;
     }
+    window_width_ = size->width;
+    window_height_ = size->height;
     // Transparent background only when the compositor actually provides
     // background blur; without blur the window stays visually opaque.
     const bool translucent = window_ && window_->background_blur_active();
@@ -420,6 +426,116 @@ void LittyApp::apply_selection(const LapSelectionCommand &command) {
 
 void LittyApp::on_pointer(const PointerEvent &event) {
     if (terminal_ == nullptr) {
+        return;
+    }
+    const bool tracking = terminal_->mouse_tracking();
+    if (!tracking) {
+        mouse_button_ = 0;
+    }
+    const bool shift_held =
+        (event.mods & libliui::core::modifier_shift) != 0;
+    if (tracking && (terminal_->mouse_shift_capture() || !shift_held)) {
+        // The program asked for mouse reporting (DECSET 1000/1002/1003).
+        // Shift keeps the local selection behavior unless XTSHIFTESCAPE
+        // (CSI > Ps s) captured it.
+        MouseGeometry geometry{};
+        geometry.screen_width = window_width_;
+        geometry.screen_height = window_height_;
+        geometry.cell_width = cell_width_;
+        geometry.cell_height = cell_height_;
+        geometry.origin_x = origin_x_;
+        geometry.origin_y = origin_y_;
+        geometry.padding_right =
+            std::max(0.0f,
+                     window_width_ - origin_x_ - cols_ * cell_width_);
+        geometry.padding_bottom =
+            std::max(0.0f,
+                     window_height_ - origin_y_ - rows_ * cell_height_);
+        const auto send_wheel = [&](int steps) {
+            if (steps == 0) {
+                return;
+            }
+            const std::uint32_t button = steps < 0 ? 4u : 5u;
+            const int count = std::abs(steps);
+            for (int i = 0; i < count; ++i) {
+                MouseInput input{};
+                input.action = MouseInput::Action::press;
+                input.button = button;
+                input.mods = event.mods & 0x0fu;
+                input.x = event.x;
+                input.y = event.y;
+                const std::string bytes =
+                    terminal_->encode_mouse(input, geometry);
+                if (!bytes.empty()) {
+                    queue_pty_write(bytes);
+                }
+            }
+        };
+        if (event.type == libliui::core::PointerEventType::scroll) {
+            if (event.wheel) {
+                const int steps = event.scroll_y < 0.0f
+                                      ? -1
+                                      : event.scroll_y > 0.0f ? 1 : 0;
+                send_wheel(steps);
+                return;
+            }
+            mouse_scroll_accum_ += event.scroll_y;
+            const int steps =
+                static_cast<int>(mouse_scroll_accum_ / 48.0f);
+            if (steps != 0) {
+                mouse_scroll_accum_ -= static_cast<float>(steps) * 48.0f;
+                send_wheel(steps);
+            }
+            return;
+        }
+        const auto mapped_button = [](libliui::core::PointerButton button) {
+            switch (button) {
+            case libliui::core::PointerButton::left:
+                return std::uint32_t{1};
+            case libliui::core::PointerButton::right:
+                return std::uint32_t{2};
+            case libliui::core::PointerButton::middle:
+                return std::uint32_t{3};
+            default:
+                return std::uint32_t{0};
+            }
+        };
+        MouseInput input{};
+        input.mods = event.mods & 0x0fu;
+        input.x = event.x;
+        input.y = event.y;
+        if (event.type == libliui::core::PointerEventType::press) {
+            input.action = MouseInput::Action::press;
+            input.button = mapped_button(event.button);
+            if (input.button == 0) {
+                return;
+            }
+            if (!cell_at(event.x, event.y)) {
+                return;
+            }
+            mouse_button_ = input.button;
+        } else if (event.type == libliui::core::PointerEventType::release) {
+            input.action = MouseInput::Action::release;
+            input.button = mapped_button(event.button);
+            if (input.button == 0 || !cell_at(event.x, event.y)) {
+                return;
+            }
+            if (mouse_button_ == input.button) {
+                mouse_button_ = 0;
+            }
+        } else if (event.type == libliui::core::PointerEventType::move) {
+            input.action = MouseInput::Action::motion;
+            input.button = mouse_button_;
+            if (!cell_at(event.x, event.y)) {
+                return;
+            }
+        } else {
+            return;
+        }
+        const std::string bytes = terminal_->encode_mouse(input, geometry);
+        if (!bytes.empty()) {
+            queue_pty_write(bytes);
+        }
         return;
     }
     if (event.type == libliui::core::PointerEventType::scroll) {
@@ -933,11 +1049,15 @@ int LittyApp::run(const Options &options) {
         on_text_input(event);
     };
     callbacks.focus = [this](bool focused) {
+        const bool changed = focused_ != focused;
         focused_ = focused;
         blink_phase_ = true;
         if (!focused) {
             preedit_.clear();
             preedit_cursor_ = -1;
+        }
+        if (changed && terminal_ != nullptr) {
+            (void)terminal_->send_focus(focused);
         }
         if (window_) {
             (void)window_->request_frame();

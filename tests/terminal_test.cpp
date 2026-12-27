@@ -562,6 +562,103 @@ void test_terminal_action_details() {
     CHECK(selection["required"] == required);
 }
 
+void test_mouse_and_focus_reporting() {
+    const litty::Theme theme = litty::default_theme();
+    litty::Terminal terminal(20, 5, theme);
+    litty::MouseGeometry geometry{};
+    geometry.screen_width = 200.0f;
+    geometry.screen_height = 100.0f;
+    geometry.cell_width = 10.0f;
+    geometry.cell_height = 20.0f;
+    geometry.origin_x = 0.0f;
+    geometry.origin_y = 0.0f;
+    const auto event = [&](litty::MouseInput::Action action,
+                           std::uint32_t button, std::uint32_t mods, float x,
+                           float y) {
+        litty::MouseInput input{};
+        input.action = action;
+        input.button = button;
+        input.mods = mods;
+        input.x = x;
+        input.y = y;
+        return terminal.encode_mouse(input, geometry);
+    };
+
+    // No tracking mode means the pointer stays local to the terminal.
+    CHECK(event(litty::MouseInput::Action::press, 1, 0, 15.0f, 10.0f).empty());
+    litty::TerminalStatus status = terminal.status();
+    CHECK(!status.mouse_tracking);
+    CHECK(status.mouse_mode == "none");
+    CHECK(status.mouse_format == "x10");
+
+    terminal.write("\x1b[?1000h");
+    terminal.write("\x1b[?1006h");
+    status = terminal.status();
+    CHECK(status.mouse_tracking);
+    CHECK(status.mouse_mode == "normal");
+    CHECK(status.mouse_format == "sgr");
+    CHECK(!status.mouse_shift_capture);
+    CHECK(!status.focus_reporting);
+
+    CHECK(event(litty::MouseInput::Action::press, 1, 0, 15.0f, 10.0f) ==
+          "\x1b[<0;2;1M");
+    CHECK(event(litty::MouseInput::Action::release, 1, 0, 15.0f, 10.0f) ==
+          "\x1b[<0;2;1m");
+    CHECK(event(litty::MouseInput::Action::press, 2, 0, 15.0f, 10.0f) ==
+          "\x1b[<2;2;1M");
+    CHECK(event(litty::MouseInput::Action::press, 3, 0, 15.0f, 10.0f) ==
+          "\x1b[<1;2;1M");
+    CHECK(event(litty::MouseInput::Action::press, 1, 1, 15.0f, 10.0f) ==
+          "\x1b[<4;2;1M");
+    CHECK(event(litty::MouseInput::Action::press, 1, 3, 15.0f, 10.0f) ==
+          "\x1b[<20;2;1M");
+    CHECK(event(litty::MouseInput::Action::press, 4, 0, 15.0f, 10.0f) ==
+          "\x1b[<64;2;1M");
+    CHECK(event(litty::MouseInput::Action::press, 5, 0, 15.0f, 10.0f) ==
+          "\x1b[<65;2;1M");
+    // Normal tracking ignores plain motion.
+    CHECK(event(litty::MouseInput::Action::motion, 0, 0, 25.0f, 30.0f).empty());
+
+    // Button-event tracking reports drags with the held button.
+    terminal.write("\x1b[?1000l\x1b[?1002h");
+    CHECK(terminal.status().mouse_mode == "button");
+    CHECK(event(litty::MouseInput::Action::motion, 1, 0, 25.0f, 30.0f) ==
+          "\x1b[<32;3;2M");
+    CHECK(event(litty::MouseInput::Action::motion, 0, 0, 25.0f, 30.0f).empty());
+
+    // Any-event tracking reports plain motion as button code 35.
+    terminal.write("\x1b[?1002l\x1b[?1003h");
+    CHECK(terminal.status().mouse_mode == "any");
+    CHECK(event(litty::MouseInput::Action::motion, 0, 0, 35.0f, 30.0f) ==
+          "\x1b[<35;4;2M");
+
+    // XTSHIFTESCAPE lets the program capture shift-modified pointer input.
+    terminal.write("\x1b[>1s");
+    CHECK(terminal.mouse_shift_capture());
+    CHECK(terminal.status().mouse_shift_capture);
+    terminal.write("\x1b[>0s");
+    CHECK(!terminal.mouse_shift_capture());
+
+    // Focus reporting is opt-in through DEC mode 1004.
+    std::string written;
+    terminal.set_write_pty([&](std::string_view bytes) {
+        written.append(bytes);
+    });
+    CHECK(!terminal.send_focus(true));
+    CHECK(written.empty());
+    terminal.write("\x1b[?1004h");
+    CHECK(terminal.status().focus_reporting);
+    CHECK(terminal.send_focus(true));
+    CHECK(written == "\x1b[I");
+    written.clear();
+    CHECK(terminal.send_focus(false));
+    CHECK(written == "\x1b[O");
+    written.clear();
+    terminal.write("\x1b[?1004l");
+    CHECK(!terminal.send_focus(true));
+    CHECK(written.empty());
+}
+
 } // namespace
 
 int main() {
@@ -581,6 +678,7 @@ int main() {
     test_selection_and_paste();
     test_cursor_blink_mode();
     test_terminal_action_details();
+    test_mouse_and_focus_reporting();
     if (failures == 0) {
         std::printf("litty.terminal: all checks passed\n");
         return 0;

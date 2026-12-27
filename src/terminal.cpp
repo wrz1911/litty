@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <utility>
 
 namespace litty {
@@ -53,6 +54,17 @@ std::uint32_t first_codepoint(std::string_view text) noexcept {
         value = (value << 6) | (next & 0x3f);
     }
     return value;
+}
+
+bool mode_enabled(GhosttyTerminal terminal, GhosttyMode mode) {
+    GhosttyTerminalModeConfig config{};
+    config.mode = mode;
+    config.value = false;
+    if (ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MODE, &config) !=
+        GHOSTTY_SUCCESS) {
+        return false;
+    }
+    return config.value;
 }
 
 } // namespace
@@ -122,6 +134,20 @@ Terminal::Terminal(std::uint16_t cols, std::uint16_t rows, const Theme &theme)
     }
     key_event_ = event;
 
+    GhosttyMouseEncoder mouse_encoder = nullptr;
+    if (ghostty_mouse_encoder_new(nullptr, &mouse_encoder) ==
+        GHOSTTY_SUCCESS) {
+        mouse_encoder_ = mouse_encoder;
+        const bool skip_same_cell = true;
+        ghostty_mouse_encoder_set(
+            mouse_encoder_, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL,
+            &skip_same_cell);
+    }
+    GhosttyMouseEvent mouse_event = nullptr;
+    if (ghostty_mouse_event_new(nullptr, &mouse_event) == GHOSTTY_SUCCESS) {
+        mouse_event_ = mouse_event;
+    }
+
     GhosttyFormatter formatter = nullptr;
     if (ghostty_formatter_terminal_new(nullptr, &formatter, terminal_) ==
         GHOSTTY_SUCCESS) {
@@ -135,6 +161,12 @@ Terminal::~Terminal() {
     }
     if (key_event_ != nullptr) {
         ghostty_key_event_free(key_event_);
+    }
+    if (mouse_event_ != nullptr) {
+        ghostty_mouse_event_free(mouse_event_);
+    }
+    if (mouse_encoder_ != nullptr) {
+        ghostty_mouse_encoder_free(mouse_encoder_);
     }
     if (encoder_ != nullptr) {
         ghostty_key_encoder_free(encoder_);
@@ -502,6 +534,35 @@ TerminalStatus Terminal::status() const {
                              &mouse) == GHOSTTY_SUCCESS) {
         result.mouse_tracking = mouse;
     }
+    if (mode_enabled(terminal_, GHOSTTY_MODE_MOUSE_EVENT_ANY)) {
+        result.mouse_mode = "any";
+    } else if (mode_enabled(terminal_, GHOSTTY_MODE_MOUSE_EVENT_BUTTON)) {
+        result.mouse_mode = "button";
+    } else if (mode_enabled(terminal_, GHOSTTY_MODE_MOUSE_EVENT_NORMAL)) {
+        result.mouse_mode = "normal";
+    } else if (mode_enabled(terminal_, GHOSTTY_MODE_MOUSE_EVENT_X10)) {
+        result.mouse_mode = "x10";
+    } else {
+        result.mouse_mode = "none";
+    }
+    if (mode_enabled(terminal_, GHOSTTY_MODE_MOUSE_FORMAT_SGR_PIXELS)) {
+        result.mouse_format = "sgr_pixels";
+    } else if (mode_enabled(terminal_, GHOSTTY_MODE_MOUSE_FORMAT_SGR)) {
+        result.mouse_format = "sgr";
+    } else if (mode_enabled(terminal_, GHOSTTY_MODE_MOUSE_FORMAT_URXVT)) {
+        result.mouse_format = "urxvt";
+    } else if (mode_enabled(terminal_, GHOSTTY_MODE_MOUSE_FORMAT_UTF8)) {
+        result.mouse_format = "utf8";
+    } else {
+        result.mouse_format = "x10";
+    }
+    bool shift_capture = false;
+    if (ghostty_terminal_get(terminal_,
+                             GHOSTTY_TERMINAL_DATA_MOUSE_SHIFT_CAPTURE,
+                             &shift_capture) == GHOSTTY_SUCCESS) {
+        result.mouse_shift_capture = shift_capture;
+    }
+    result.focus_reporting = mode_enabled(terminal_, GHOSTTY_MODE_FOCUS_EVENT);
     ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS,
                          &result.keyboard_flags);
     ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_CURSOR_X,
@@ -519,6 +580,113 @@ TerminalStatus Terminal::status() const {
     }
     result.title = title();
     return result;
+}
+
+bool Terminal::mouse_tracking() const {
+    if (!ok()) {
+        return false;
+    }
+    bool mouse = false;
+    return ghostty_terminal_get(terminal_,
+                                GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING,
+                                &mouse) == GHOSTTY_SUCCESS &&
+           mouse;
+}
+
+bool Terminal::mouse_shift_capture() const {
+    if (!ok()) {
+        return false;
+    }
+    bool capture = false;
+    return ghostty_terminal_get(
+               terminal_, GHOSTTY_TERMINAL_DATA_MOUSE_SHIFT_CAPTURE,
+               &capture) == GHOSTTY_SUCCESS &&
+           capture;
+}
+
+bool Terminal::focus_reporting() const {
+    return ok() && mode_enabled(terminal_, GHOSTTY_MODE_FOCUS_EVENT);
+}
+
+std::string Terminal::encode_mouse(const MouseInput &input,
+                                   const MouseGeometry &geometry) {
+    std::string out;
+    if (!ok() || mouse_encoder_ == nullptr || mouse_event_ == nullptr) {
+        return out;
+    }
+    const auto pixels = [](float value) {
+        return static_cast<std::uint32_t>(
+            std::max(0.0f, std::round(value)));
+    };
+    GhosttyMouseEncoderSize size =
+        GHOSTTY_INIT_SIZED(GhosttyMouseEncoderSize);
+    size.screen_width = pixels(geometry.screen_width);
+    size.screen_height = pixels(geometry.screen_height);
+    size.cell_width = std::max<std::uint32_t>(1, pixels(geometry.cell_width));
+    size.cell_height = std::max<std::uint32_t>(1, pixels(geometry.cell_height));
+    size.padding_top = pixels(geometry.origin_y);
+    size.padding_bottom = pixels(geometry.padding_bottom);
+    size.padding_right = pixels(geometry.padding_right);
+    size.padding_left = pixels(geometry.origin_x);
+    if (ghostty_mouse_encoder_set(mouse_encoder_,
+                                  GHOSTTY_MOUSE_ENCODER_OPT_SIZE,
+                                  &size) != GHOSTTY_SUCCESS ||
+        ghostty_mouse_encoder_set_from_terminal(mouse_encoder_, terminal_) !=
+            GHOSTTY_SUCCESS) {
+        return out;
+    }
+    GhosttyMouseAction action = GHOSTTY_MOUSE_ACTION_MOTION;
+    switch (input.action) {
+    case MouseInput::Action::press:
+        action = GHOSTTY_MOUSE_ACTION_PRESS;
+        break;
+    case MouseInput::Action::release:
+        action = GHOSTTY_MOUSE_ACTION_RELEASE;
+        break;
+    case MouseInput::Action::motion:
+        break;
+    }
+    (void)ghostty_mouse_event_set_action(mouse_event_, action);
+    if (input.button == 0) {
+        (void)ghostty_mouse_event_clear_button(mouse_event_);
+    } else {
+        const std::uint32_t button = std::min<std::uint32_t>(
+            input.button,
+            static_cast<std::uint32_t>(GHOSTTY_MOUSE_BUTTON_MAX_VALUE) - 1u);
+        (void)ghostty_mouse_event_set_button(
+            mouse_event_, static_cast<GhosttyMouseButton>(button));
+    }
+    (void)ghostty_mouse_event_set_mods(
+        mouse_event_, static_cast<GhosttyMods>(input.mods & 0x3fu));
+    (void)ghostty_mouse_event_set_position(
+        mouse_event_, GhosttyMousePosition{input.x, input.y});
+    std::uint8_t buffer[128];
+    std::size_t written = 0;
+    if (ghostty_mouse_encoder_encode(mouse_encoder_, mouse_event_, buffer,
+                                     sizeof(buffer), &written) ==
+            GHOSTTY_SUCCESS &&
+        written != 0 && written <= sizeof(buffer)) {
+        out.assign(reinterpret_cast<const char *>(buffer), written);
+    }
+    return out;
+}
+
+bool Terminal::send_focus(bool focused) {
+    if (!focus_reporting() || !write_pty_) {
+        return false;
+    }
+    std::uint8_t buffer[16];
+    std::size_t written = 0;
+    const GhosttyFocusEvent event =
+        focused ? GHOSTTY_FOCUS_GAINED : GHOSTTY_FOCUS_LOST;
+    if (ghostty_focus_encode(event, buffer, sizeof(buffer), &written) !=
+            GHOSTTY_SUCCESS ||
+        written == 0 || written > sizeof(buffer)) {
+        return false;
+    }
+    write_pty_(std::string_view{
+        reinterpret_cast<const char *>(buffer), written});
+    return true;
 }
 
 void Terminal::scroll_rows(int delta_rows) {
