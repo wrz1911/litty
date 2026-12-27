@@ -46,6 +46,8 @@
 
 ## 已验证的兼容性
 
+- 功能测试以 bash 为主（大多数用户的默认 shell）；fish 4.9.3 + oh-my-posh 33.6.1
+  作为启动链装饰的兼容性样例单独验证。
 - fish 4.9.3 + oh-my-posh 33.6.1 启动链（powerline、Nerd 图标、CJK、git/cmake 段、右对齐段）。
 - bash 5.x legacy 键盘模式（Ctrl+C 中断、Tab 补全、上箭头历史）。
 - LAP 驱动：`echo` 输出、Tab 补全、历史、Ctrl+C、标题随 `sleep` 变化、直接 PTY 命令、
