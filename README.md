@@ -3,7 +3,69 @@
 一个基于 [libliui](https://github.com/wrz1911/libliui) 的 Vulkan 原生终端：
 默认零配置、打开就好看，架构级原生支持无障碍（AT-SPI）与 LAP（Agent 操作）。
 
-当前状态：**产品设计阶段**，尚未实现。
+**当前状态：首版骨架已可运行（2026-12-27）。** 已能在 KDE Plasma / Wayland 上打开真实终端、
+运行 `$SHELL`、渲染 libghostty-vt 的网格，并通过 LAP 暴露与 AT-SPI 同源的终端 World。
+
+## 独有之处
+
+- **Agent 直接操作 PTY**：LAP 命令 `terminal.run` / `terminal.write` 直接写入 PTY，
+  不模拟键盘鼠标；Agent 输入的命令、shell 回显与程序输出和人类输入显示在同一块
+  终端屏幕上，并同步投影到同一个 World（LAP 快照 / AT-SPI 可访问文本）。
+- **LAP 与 AT-SPI 同源共 World**：屏幕文本、光标、逐字符几何来自同一份终端语义，
+  读屏器与 Agent 不是两套状态。
+
+## 目前已实现
+
+- Wayland + Vulkan 窗口（libliui core），默认字体 JetBrains Mono + Noto Sans Mono CJK SC。
+- 持久 PTY 会话（libliui_unix `PtySession`）：启动 `$SHELL`、双向读写、resize、信号/退出回收。
+- VT 内核：libghostty-vt 1.1.0（UTF-8/宽字符/组合字符、SGR、光标、标题、键盘编码）。
+- 固定网格渲染：ANSI 16 色 + 256 色、真彩色、粗体/斜体（缺面时合成）、五种下划线、
+  faint/inverse/invisible、strikethrough/overline、四种光标样式、盒线/块字符过程绘制。
+- 键盘：经 libghostty-vt KeyEncoder（含 Kitty 键盘协议 flags、app cursor keys、
+  modifyOtherKeys）；Tab 补全、方向键/Home/End/F 键、Ctrl/Alt 组合。
+- 窗口标题跟随（OSC 0/2）、resize 重排、光标位置/形状。
+- LAP（`--agency SOCKET`）：`litty.window` + `litty.terminal`（role=terminal，value/
+  text.rects/caret/anchor）、`input.inject` 键注入、`terminal.run`/`terminal.write`
+  直接 PTY 命令、`render.snapshot`（仅 litty 自己窗口帧，bgra8）。
+- AT-SPI：同一 World 自动投影（host `atspi_application_name = litty`），终端角色、
+  文本、caret、逐字符几何经真实 AT-SPI 总线验证。
+
+## 已验证的兼容性
+
+- fish 4.9.3 + oh-my-posh 33.6.1 启动链（powerline、Nerd 图标、CJK、git/cmake 段、右对齐段）。
+- bash 5.x legacy 键盘模式（Ctrl+C 中断、Tab 补全、上箭头历史）。
+- LAP 驱动：`echo` 输出、Tab 补全、历史、Ctrl+C、标题随 `sleep` 变化、直接 PTY 命令。
+- 验证方式：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI 客户端；
+  窗口帧通过 LAP `render.snapshot` 获取，不依赖全屏截图。
+
+## 尚未实现
+
+选择/复制粘贴、滚轮回滚、IME、光标闪烁动画、透明+背景模糊、圆角/阴影/自绘装饰、
+滚动/选区等 World 动作、Agent 独立 PTY 会话、运行期授权审批（当前为开发期 Grant）、
+渲染 PNG/性能验收等。
+
+## 构建与运行
+
+依赖（Arch）：`libghostty-vt`、`xkbcommon`、`nlohmann-json`、`ttf-jetbrains-mono`、
+`noto-fonts-cjk`；libliui 可通过安装的 CMake 包或相邻 checkout 的
+`../libliui/build-jing-release` 提供（默认后者）。
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++
+cmake --build build
+./build/litty                        # 普通运行
+./build/litty --agency /path.sock    # 同时开启 LAP socket
+ctest --test-dir build               # 无窗口终端模型/输入编码测试
+```
+
+用 LAP 调试/观察（建议在带 Wayland 会话环境变量的终端里执行）：
+
+```sh
+python3 ../libliui/scripts/lap probe --app ./build/litty --pretty
+python3 ../libliui/scripts/lap call --socket /path.sock command \
+  --params '{"name":"terminal.run","args":{"command":"echo hello"}}'
+python3 ../libliui/scripts/lap capture --socket /path.sock --output /tmp/litty.png
+```
 
 文档：
 

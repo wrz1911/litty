@@ -1,0 +1,37 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+
+namespace litty {
+
+struct Rgb {
+    std::uint8_t r = 0;
+    std::uint8_t g = 0;
+    std::uint8_t b = 0;
+};
+
+inline constexpr bool operator==(const Rgb &lhs, const Rgb &rhs) noexcept {
+    return lhs.r == rhs.r && lhs.g == rhs.g && lhs.b == rhs.b;
+}
+
+inline constexpr bool operator!=(const Rgb &lhs, const Rgb &rhs) noexcept {
+    return !(lhs == rhs);
+}
+
+// The default look. litty ships zero configuration: these values are the
+// product, not placeholders for a settings panel.
+struct Theme {
+    float font_size = 15.0f;   // logical pixels
+    float line_height = 21.0f; // logical pixels
+    float padding = 14.0f;     // logical pixels around the grid
+    Rgb background{27, 30, 36};
+    Rgb foreground{215, 218, 224};
+    Rgb cursor{143, 180, 255};
+    Rgb selection{51, 65, 90};
+    std::array<Rgb, 256> palette{};
+};
+
+Theme default_theme();
+
+} // namespace litty

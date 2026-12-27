@@ -1,0 +1,656 @@
+#include "app.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <sys/types.h>
+#include <unistd.h>
+#include <utility>
+#include <vector>
+
+#include <libliui/core/application.hpp>
+#include <libliui/core/canvas.hpp>
+#include <libliui/core/font.h>
+#include <libliui/core/input.hpp>
+#include <libliui/core/text_layout.hpp>
+#include <libliui/core/window.hpp>
+#include <libliui/unix/unix.hpp>
+
+#include "keys.hpp"
+#include "lap.hpp"
+#include "terminal.hpp"
+#include "theme.hpp"
+
+extern "C" char **environ;
+
+namespace litty {
+namespace {
+
+using libliui::core::Application;
+using libliui::core::Backend;
+using libliui::core::Canvas;
+using libliui::core::Color;
+using libliui::core::EventFlag;
+using libliui::core::EventSource;
+using libliui::core::KeyEvent;
+using libliui::core::Rect;
+using libliui::core::TextStyle;
+using libliui::core::Window;
+using libliui::native::PtySession;
+using libliui::native::PtySessionOptions;
+
+Color to_color(const Rgb &color, float alpha = 1.0f) noexcept {
+    return Color{static_cast<float>(color.r) / 255.0f,
+                 static_cast<float>(color.g) / 255.0f,
+                 static_cast<float>(color.b) / 255.0f, alpha};
+}
+
+// The child inherits our environment, minus what litty owns itself, so that
+// programs inside the terminal see the capabilities litty actually has.
+std::vector<std::string> child_environment() {
+    std::vector<std::string> env;
+    for (char **item = environ; item != nullptr && *item != nullptr; ++item) {
+        std::string entry{*item};
+        const std::size_t equals = entry.find('=');
+        const std::string_view name = equals == std::string::npos
+                                          ? std::string_view{entry}
+                                          : std::string_view{entry}.substr(0, equals);
+        if (name == "TERM" || name == "COLORTERM" || name == "TERM_PROGRAM" ||
+            name == "TERM_PROGRAM_VERSION") {
+            continue;
+        }
+        env.push_back(std::move(entry));
+    }
+    env.emplace_back("TERM=xterm-256color");
+    env.emplace_back("COLORTERM=truecolor");
+    env.emplace_back("TERM_PROGRAM=litty");
+    env.emplace_back("TERM_PROGRAM_VERSION=0.1.0");
+    return env;
+}
+
+class LittyApp {
+public:
+    int run(const Options &options);
+
+private:
+    void on_frame(Canvas &canvas);
+    void on_key(const KeyEvent &event);
+    void on_pty_event(EventFlag flags);
+    void on_write_timer();
+    void drain_pty();
+    void update_title();
+    void render(Canvas &canvas, const Snapshot &snap);
+    void start_shell(std::uint16_t cols, std::uint16_t rows);
+    void handle_shell_exit();
+    void queue_pty_write(std::string_view bytes);
+    void flush_pty();
+    void start_write_timer();
+    void schedule_write_timer_stop();
+    void request_exit(int exit_code);
+    void fail(const char *message);
+    [[nodiscard]] std::uint32_t cell_width_px() const;
+    [[nodiscard]] std::uint32_t cell_height_px() const;
+
+    static void timer_stop_task(void *userdata) {
+        auto *self = static_cast<LittyApp *>(userdata);
+        if (self == nullptr) {
+            return;
+        }
+        self->write_timer_stop_posted_ = false;
+        if (self->write_buffer_.empty() && self->write_timer_) {
+            // Runs from a posted task, never from the timer's own callback, so
+            // destroying the event source here cannot free its own stack.
+            self->write_timer_.reset();
+        }
+    }
+
+    Theme theme_ = default_theme();
+    std::unique_ptr<Application> app_;
+    std::unique_ptr<Window> window_;
+    std::unique_ptr<Lap> lap_;
+    std::optional<EventSource> lap_timer_;
+    bool focused_ = false;
+    std::unique_ptr<Terminal> terminal_;
+    std::optional<PtySession> pty_;
+    std::optional<EventSource> pty_watch_;
+    std::optional<EventSource> write_timer_;
+    std::string write_buffer_;
+    std::size_t write_offset_ = 0;
+    bool write_timer_stop_posted_ = false;
+    bool stop_requested_ = false;
+    bool shell_gone_ = false;
+    bool frame_failed_ = false;
+    int exit_code_ = 0;
+    std::uint16_t cols_ = 0;
+    std::uint16_t rows_ = 0;
+    float cell_width_ = 0.0f;
+    float cell_height_ = 0.0f;
+    float origin_x_ = 0.0f;
+    float origin_y_ = 0.0f;
+    float scale_ = 1.0f;
+    std::string last_title_;
+};
+
+std::uint32_t LittyApp::cell_width_px() const {
+    return static_cast<std::uint32_t>(
+        std::max(1.0f, std::round(cell_width_ * scale_)));
+}
+
+std::uint32_t LittyApp::cell_height_px() const {
+    return static_cast<std::uint32_t>(
+        std::max(1.0f, std::round(cell_height_ * scale_)));
+}
+
+void LittyApp::fail(const char *message) {
+    if (frame_failed_) {
+        return;
+    }
+    frame_failed_ = true;
+    std::fprintf(stderr, "litty: %s\n", message);
+    request_exit(1);
+}
+
+void LittyApp::request_exit(int exit_code) {
+    if (stop_requested_) {
+        return;
+    }
+    stop_requested_ = true;
+    exit_code_ = exit_code;
+    if (app_) {
+        (void)app_->stop();
+    }
+}
+
+void LittyApp::on_frame(Canvas &canvas) {
+    if (frame_failed_) {
+        return;
+    }
+    const auto size = canvas.size();
+    if (!size) {
+        return;
+    }
+    if (!canvas.fill_rect(Rect{0.0f, 0.0f, size->width, size->height},
+                          to_color(theme_.background))) {
+        fail("could not fill the window background");
+        return;
+    }
+
+    TextStyle base{};
+    base.size = theme_.font_size;
+    base.color = to_color(theme_.foreground);
+    base.line_height = theme_.line_height;
+    const auto metrics = canvas.text_metrics(base);
+    const auto advance = canvas.measure_text("M", base);
+    if (!metrics || !advance) {
+        fail("the default font could not be measured");
+        return;
+    }
+    if (*advance <= 0.0f || metrics->line_height <= 0.0f) {
+        fail("the default font has no usable metrics");
+        return;
+    }
+    cell_width_ = *advance;
+    cell_height_ = metrics->line_height;
+    scale_ = size->scale > 0.0f ? size->scale : 1.0f;
+
+    const float usable_w =
+        std::max(0.0f, size->width - 2.0f * theme_.padding);
+    const float usable_h =
+        std::max(0.0f, size->height - 2.0f * theme_.padding);
+    const int cols = std::clamp(
+        static_cast<int>(std::floor(usable_w / cell_width_)), 1, 4096);
+    const int rows = std::clamp(
+        static_cast<int>(std::floor(usable_h / cell_height_)), 1, 4096);
+    const auto new_cols = static_cast<std::uint16_t>(cols);
+    const auto new_rows = static_cast<std::uint16_t>(rows);
+    // Centre the grid horizontally; the vertical anchor stays at the top.
+    origin_x_ =
+        std::floor(theme_.padding + (usable_w - cols * cell_width_) * 0.5f);
+    origin_y_ = std::floor(theme_.padding);
+
+    if (terminal_ == nullptr) {
+        cols_ = new_cols;
+        rows_ = new_rows;
+        terminal_ = std::make_unique<Terminal>(cols_, rows_, theme_);
+        if (!terminal_->ok()) {
+            fail("libghostty-vt initialization failed");
+            return;
+        }
+        terminal_->set_write_pty(
+            [this](std::string_view bytes) { queue_pty_write(bytes); });
+        terminal_->resize(cols_, rows_, cell_width_px(), cell_height_px());
+        start_shell(cols_, rows_);
+    } else if (new_cols != cols_ || new_rows != rows_) {
+        cols_ = new_cols;
+        rows_ = new_rows;
+        terminal_->resize(cols_, rows_, cell_width_px(), cell_height_px());
+        if (pty_) {
+            (void)pty_->resize(rows_, cols_);
+        }
+    } else {
+        // Pixel metrics can change on a fractional-scale change even when the
+        // grid shape does not.
+        terminal_->resize(cols_, rows_, cell_width_px(), cell_height_px());
+    }
+
+    const Snapshot snap = terminal_->snapshot();
+    render(canvas, snap);
+    update_title();
+    if (lap_ && lap_->active()) {
+        LapGeometry geometry{};
+        geometry.origin_x = origin_x_;
+        geometry.origin_y = origin_y_;
+        geometry.cell_width = cell_width_;
+        geometry.cell_height = cell_height_;
+        geometry.window_width = size->width;
+        geometry.window_height = size->height;
+        geometry.cols = cols_;
+        geometry.rows = rows_;
+        lap_->publish(snap, geometry, last_title_, focused_);
+    }
+    if (lap_) {
+        lap_->capture_if_requested();
+    }
+}
+
+void LittyApp::on_key(const KeyEvent &event) {
+    if (terminal_ == nullptr) {
+        return;
+    }
+    const auto bytes = terminal_->encode_key(KeyInput{
+        .keysym = event.keysym,
+        .mods = event.mods,
+        .pressed = event.pressed,
+        .repeat = event.repeat,
+        .text = event.text,
+    });
+    if (!bytes.empty()) {
+        queue_pty_write(std::string_view{
+            reinterpret_cast<const char *>(bytes.data()), bytes.size()});
+    }
+}
+
+void LittyApp::on_pty_event(EventFlag /*flags*/) {
+    drain_pty();
+}
+
+void LittyApp::drain_pty() {
+    if (!pty_ || terminal_ == nullptr || shell_gone_) {
+        return;
+    }
+    std::array<std::uint8_t, 65536> buffer{};
+    bool gone = false;
+    for (int round = 0; round < 64; ++round) {
+        const ssize_t n =
+            ::read(pty_->fd(), buffer.data(), buffer.size());
+        if (n > 0) {
+            terminal_->write(
+                std::string_view{reinterpret_cast<const char *>(buffer.data()),
+                                 static_cast<std::size_t>(n)});
+            continue;
+        }
+        if (n == 0) {
+            gone = true;
+            break;
+        }
+        if (errno == EINTR) {
+            continue;
+        }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            break;
+        }
+        // EIO means the slave side of the PTY is gone.
+        gone = true;
+        break;
+    }
+    update_title();
+    if (window_) {
+        (void)window_->request_frame();
+    }
+    if (gone) {
+        handle_shell_exit();
+    }
+}
+
+void LittyApp::handle_shell_exit() {
+    if (shell_gone_) {
+        return;
+    }
+    shell_gone_ = true;
+    int code = 0;
+    if (pty_) {
+        const auto reaped = pty_->reap();
+        if (reaped) {
+            if (reaped->exited && reaped->exit_code >= 0) {
+                code = reaped->exit_code;
+            }
+            if (reaped->term_signal != 0) {
+                code = 128 + reaped->term_signal;
+            }
+        }
+    }
+    request_exit(code);
+}
+
+void LittyApp::start_shell(std::uint16_t cols, std::uint16_t rows) {
+    PtySessionOptions options{};
+    options.rows = rows;
+    options.cols = cols;
+    options.env = child_environment();
+    auto session = PtySession::start(options);
+    if (!session) {
+        fail("could not start the shell");
+        return;
+    }
+    pty_.emplace(std::move(*session));
+    auto watch = app_->watch_fd(
+        pty_->fd(), EventFlag::read,
+        [this](EventFlag flags) { on_pty_event(flags); });
+    if (!watch) {
+        fail("could not watch the shell's terminal");
+        return;
+    }
+    pty_watch_.emplace(std::move(*watch));
+}
+
+void LittyApp::update_title() {
+    if (!window_ || !terminal_) {
+        return;
+    }
+    std::string title = terminal_->title();
+    if (title.empty()) {
+        title = "litty";
+    }
+    if (title == last_title_) {
+        return;
+    }
+    last_title_ = title;
+    (void)window_->set_title(title);
+}
+
+void LittyApp::queue_pty_write(std::string_view bytes) {
+    if (!pty_ || bytes.empty()) {
+        return;
+    }
+    if (write_offset_ >= write_buffer_.size()) {
+        write_buffer_.clear();
+        write_offset_ = 0;
+    }
+    write_buffer_.append(bytes);
+    flush_pty();
+}
+
+void LittyApp::flush_pty() {
+    if (!pty_) {
+        write_buffer_.clear();
+        write_offset_ = 0;
+        return;
+    }
+    while (write_offset_ < write_buffer_.size()) {
+        const ssize_t n = ::write(
+            pty_->fd(), write_buffer_.data() + write_offset_,
+            write_buffer_.size() - write_offset_);
+        if (n > 0) {
+            write_offset_ += static_cast<std::size_t>(n);
+            continue;
+        }
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            start_write_timer();
+            return;
+        }
+        // The other end is gone; drop whatever is left.
+        write_buffer_.clear();
+        write_offset_ = 0;
+        return;
+    }
+    write_buffer_.clear();
+    write_offset_ = 0;
+    if (write_timer_) {
+        schedule_write_timer_stop();
+    }
+}
+
+void LittyApp::start_write_timer() {
+    if (write_timer_ || app_ == nullptr) {
+        return;
+    }
+    auto timer = app_->add_timer(std::chrono::milliseconds(4),
+                                 std::chrono::milliseconds(4),
+                                 [this] { on_write_timer(); });
+    if (!timer) {
+        // Without a retry the unsent bytes cannot be delivered; dropping them
+        // is better than growing the queue forever.
+        write_buffer_.clear();
+        write_offset_ = 0;
+        return;
+    }
+    write_timer_.emplace(std::move(*timer));
+}
+
+void LittyApp::on_write_timer() {
+    flush_pty();
+}
+
+void LittyApp::schedule_write_timer_stop() {
+    if (!write_timer_ || write_timer_stop_posted_ || app_ == nullptr) {
+        return;
+    }
+    write_timer_stop_posted_ = true;
+    if (!app_->post(&LittyApp::timer_stop_task, this)) {
+        write_timer_stop_posted_ = false;
+    }
+}
+
+void LittyApp::render(Canvas &canvas, const Snapshot &snap) {
+    if (snap.cols != cols_ || snap.rows != rows_) {
+        return;
+    }
+    // Cell backgrounds first.
+    for (std::uint32_t row = 0; row < snap.rows; ++row) {
+        for (const Cell &cell : snap.lines[row]) {
+            if (cell.style.bg == snap.background) {
+                continue;
+            }
+            const float x = origin_x_ + cell.column * cell_width_;
+            const float y = origin_y_ + row * cell_height_;
+            (void)canvas.fill_rect(
+                Rect{x, y, cell_width_ * cell.span, cell_height_},
+                to_color(cell.style.bg));
+        }
+    }
+
+    const Cursor &cursor = snap.cursor;
+    const bool show_cursor = cursor.visible && cursor.column < snap.cols &&
+                             cursor.row < snap.rows;
+    const std::uint16_t cursor_start =
+        cursor.column > 0 && cursor.wide_tail ? cursor.column - 1
+                                              : cursor.column;
+    const std::uint16_t cursor_span = cursor.wide_tail ? 2 : 1;
+    const float cursor_x = origin_x_ + cursor_start * cell_width_;
+    const float cursor_y = origin_y_ + cursor.row * cell_height_;
+    const float cursor_w = cursor_span * cell_width_;
+    if (show_cursor) {
+        const Color color = to_color(snap.cursor_color);
+        switch (cursor.style) {
+        case 0: { // bar
+            const float width = std::max(2.0f, cell_width_ * 0.14f);
+            (void)canvas.fill_rect(Rect{cursor_x, cursor_y, width, cell_height_},
+                                   color, width * 0.5f);
+            break;
+        }
+        case 2: { // underline
+            const float height = std::max(2.0f, cell_height_ * 0.12f);
+            (void)canvas.fill_rect(
+                Rect{cursor_x, cursor_y + cell_height_ - height, cursor_w,
+                     height},
+                color, height * 0.5f);
+            break;
+        }
+        case 3: { // hollow block
+            (void)canvas.stroke_rect(
+                Rect{cursor_x + 0.75f, cursor_y + 0.75f, cursor_w - 1.5f,
+                     cell_height_ - 1.5f},
+                color, std::min(4.0f, cell_height_ * 0.2f),
+                std::max(1.5f, cell_width_ * 0.12f));
+            break;
+        }
+        case 1:
+        default: { // filled block
+            const float radius = std::min(3.0f, cell_height_ * 0.16f);
+            (void)canvas.fill_rect(
+                Rect{cursor_x, cursor_y, cursor_w, cell_height_}, color,
+                radius);
+            break;
+        }
+        }
+    }
+
+    std::vector<libliui::core::TextCell> cells;
+    cells.reserve(static_cast<std::size_t>(snap.cols) * snap.rows);
+    for (std::uint32_t row = 0; row < snap.rows; ++row) {
+        for (const Cell &cell : snap.lines[row]) {
+            if (cell.text.empty() || cell.style.invisible) {
+                continue;
+            }
+            TextStyle style{};
+            style.size = theme_.font_size;
+            style.line_height = theme_.line_height;
+            Rgb fg = cell.style.fg;
+            if (show_cursor && cursor.style == 1 && row == cursor.row) {
+                const std::uint32_t cell_start = cell.column;
+                const std::uint32_t cell_end =
+                    static_cast<std::uint32_t>(cell.column) + cell.span;
+                if (cell_start < cursor_start + cursor_span &&
+                    cell_end > cursor_start) {
+                    // Text under a filled cursor takes the background color.
+                    fg = snap.background;
+                }
+            }
+            style.color = to_color(fg);
+            style.bold = cell.style.bold;
+            style.italic = cell.style.italic;
+            style.underline = cell.style.underline != 0;
+            if (style.underline) {
+                style.underline_style =
+                    static_cast<libliui_text_underline_style>(
+                        cell.style.underline);
+            }
+            style.strikethrough = cell.style.strikethrough;
+            style.overline = cell.style.overline;
+            if (style.underline || style.strikethrough || style.overline) {
+                style.decoration_color =
+                    to_color(cell.style.underline_color);
+            }
+            libliui::core::TextCell out{};
+            out.text = cell.text;
+            out.style = style;
+            out.column = cell.column;
+            out.row = row;
+            out.span = cell.span;
+            cells.push_back(out);
+        }
+    }
+    if (!cells.empty()) {
+        (void)libliui::core::draw_text_cells(canvas, origin_x_, origin_y_,
+                                             cell_width_, cell_height_, cells);
+    }
+}
+
+int LittyApp::run(const Options &options) {
+    auto application = Application::create(Backend::Wayland);
+    if (!application) {
+        std::fprintf(stderr,
+                     "litty: could not open the Wayland display\n");
+        return 1;
+    }
+    app_ = std::make_unique<Application>(std::move(*application));
+
+    constexpr std::string_view latin = "JetBrains Mono";
+    constexpr std::string_view cjk = "Noto Sans Mono CJK SC";
+    libliui_core_font_desc fonts{};
+    fonts.struct_size = sizeof(fonts);
+    fonts.latin = latin.data();
+    fonts.latin_length = static_cast<std::uint32_t>(latin.size());
+    fonts.cjk = cjk.data();
+    fonts.cjk_length = static_cast<std::uint32_t>(cjk.size());
+    if (!app_->set_fonts(fonts)) {
+        std::fprintf(
+            stderr,
+            "litty: could not load JetBrains Mono / Noto Sans Mono CJK SC "
+            "(install ttf-jetbrains-mono and noto-fonts-cjk)\n");
+        return 1;
+    }
+
+    Window::Callbacks callbacks;
+    callbacks.frame = [this](Canvas &canvas) { on_frame(canvas); };
+    callbacks.key = [this](const KeyEvent &event) { on_key(event); };
+    callbacks.focus = [this](bool focused) {
+        focused_ = focused;
+        if (window_) {
+            (void)window_->request_frame();
+        }
+    };
+    callbacks.close = [this] { request_exit(0); };
+
+    auto window = Window::create(
+        *app_,
+        Window::Options{.width = 960, .height = 600, .title = "litty"},
+        std::move(callbacks));
+    if (!window) {
+        std::fprintf(stderr, "litty: could not create the window\n");
+        return 1;
+    }
+    window_ = std::make_unique<Window>(std::move(*window));
+
+    lap_ = std::make_unique<Lap>();
+    if (!lap_->start(
+            "0.1.0", options.agency_socket, *window_,
+            [this](std::string_view bytes) { queue_pty_write(bytes); })) {
+        std::fprintf(stderr, "litty: %s\n", lap_->last_error().c_str());
+        return 1;
+    }
+    auto tick = app_->add_timer(
+        std::chrono::milliseconds(16), std::chrono::milliseconds(16),
+        [this] {
+            if (lap_) {
+                lap_->tick();
+            }
+        });
+    if (!tick) {
+        std::fprintf(stderr,
+                     "litty: could not schedule the agency World tick\n");
+        return 1;
+    }
+    lap_timer_.emplace(std::move(*tick));
+
+    const auto loop = app_->run();
+    if (!loop) {
+        std::fprintf(stderr, "litty: the event loop failed\n");
+        return 1;
+    }
+    if (frame_failed_) {
+        return 1;
+    }
+    return exit_code_;
+}
+
+} // namespace
+
+int run(const Options &options) {
+    LittyApp app;
+    return app.run(options);
+}
+
+} // namespace litty

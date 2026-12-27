@@ -1,6 +1,6 @@
 # litty 产品理念设计文档
 
-状态：**理念讨论稿**（2026-12-27），尚未进入实现阶段，不代表最终技术方案。
+状态：**理念稿 + 首版骨架实现中**（2026-12-27 首版落地，见 §8），尚未完成全部 v1。
 载体：基于 libliui（Vulkan 原生图像与交互框架）的终端应用。
 参考：kitty、Kwi、Ghostty（复用其 libghostty-vt）。
 产品名：**litty**（文中简称"本终端"）。
@@ -92,15 +92,21 @@ LAP 即 libliui Agency Protocol。
 
 两种 Agent 能力都要提供，且互相独立：
 
-1. **Agent 自己登录 PTY**：作为工具链的一部分启动、驱动真实 shell 会话，不依赖终端窗口存在。
+1. **Agent 直接操作 PTY（已实现首版）**：Agent 经 LAP 命令直接写入当前终端的 PTY
+   （`terminal.run` 发送命令行并回车，`terminal.write` 发送原文或控制字节），
+   **不模拟键盘鼠标**。写入的命令被 shell 回显、程序的输出照常解析，因此人类看到的
+   屏幕与 World / AT-SPI 投影完全一致。Agent 也可自行启动 PTY 会话（后续）。
 2. **Agent 操作终端本身**：把终端当作可观察、可操作的程序。
 
 具体要求：
 
 - **观察**：可见屏幕文本、光标位置与形状、滚动位置、选区、模式位
   （alt screen、bracketed paste、app cursor keys、mouse reporting 等）；视觉验证用渲染快照。
-- **操作**：输入文本、发送按键、滚动、选区、复制、清屏等**意图**，而不是让 Agent 往 fd 写字节。
-- **统一意图路径**：键盘、鼠标、AT-SPI、LAP 的输入走同一条意图路径，不另开后门。
+- **操作**：（a）直接操作 PTY 是一等接口（见上）；（b）终端自身的输入文本、发送按键、
+  滚动、选区、复制、清屏等通过 World 动作 / 统一意图路径（后续补齐）；两者都汇入
+  同一屏幕与同一个 World。
+- **统一意图路径**：键盘、鼠标、AT-SPI、LAP 的输入走同一条意图路径，不另开后门；
+  Agent 直接写 PTY 是另一个一等入口，不是键鼠模拟的旁路。
 - **授权边界**：屏幕内容可被 Agent 读取必须受 Grant 权限约束；不能因为"零配置"就静默放开。
   需要讨论用户可见的"Agent 正在操作"提示形式。
 - **第一版就要把终端的 World 设计好**：不要把每个单元格做成节点；以终端节点 + 结构化
@@ -154,7 +160,7 @@ LAP 即 libliui Agency Protocol。
 | 滚动与内存 | 默认固定字节预算（具体数值待定）自动淘汰最旧历史；不要求设置，可被设置覆盖 |
 | 美学方向 | 高质量排版质感；动效克制；默认即成品 |
 | 背景模糊 | 合成器支持时默认开启，由能力检测与不透明度自动决定（不是用户开关） |
-| 交互能力 | 支持 LAP 观察与操作；Agent 也可自行启动 PTY |
+| 交互能力 | 支持 LAP 观察与操作；**Agent 可直接操作 PTY（LAP 命令直写 PTY，非键鼠模拟），输入/输出与屏幕、World、AT-SPI 同源投影**；Agent 也可自行启动 PTY（后续） |
 | 工程节奏 | 多沟通；不急着写代码；先有样张与决策记录 |
 
 ---
@@ -167,7 +173,8 @@ LAP 即 libliui Agency Protocol。
 - VT 核心：**`libghostty-vt` 直接复用**——UTF-8、宽字符、组合字符、shell 与常见 TUI 兼容由它承担，不重复开发。
 - 精致渲染：默认字体/字号/行高/间距/配色/透明/圆角/阴影/光标；窗口透明 + 合成器支持时背景模糊默认开启。
 - 基本可用能力：选择与复制粘贴、滚轮回滚、IME、窗口标题跟随、resize、光标形状。
-- LAP：终端 World 快照 + 输入/滚动/选区等动作 + Grant 授权。
+- LAP：终端 World 快照 + **Agent 直接操作 PTY 的一等接口**（`terminal.run` /
+  `terminal.write`，不模拟键鼠）+ 输入/滚动/选区等意图动作（滚动/选区后续）+ Grant 授权。
 - 无障碍（AT-SPI）与 LAP 同源：屏幕文本、光标、选区作为可访问文本对象；Agent 与读屏器共用同一 World。
 
 **不做（v1 明确排除）：**
@@ -195,12 +202,14 @@ LAP 即 libliui Agency Protocol。
      （libliui 22793b4，KWin 实测可见模糊；旧的 `org_kde_kwin_blur` 自 KWin 6.7
      起已移除）；litty 的应用层不透明度联动与圆角区域待做（P1）。
   5. **G5 文字装饰多风格与合成粗斜体**：**libliui 侧已实现**（libliui 0fec614，
-     五种下划线 + 缺字面合成粗斜，像素测试与样张通过）；litty 的 SGR 映射与截图
-     验收待做（P1）。
+     五种下划线 + 缺字面合成粗斜，像素测试与样张通过）；litty 已把 VT SGR 4:0–4:5
+     与 bold/italic（缺面合成）映射到这些样式，并经窗口帧验证（2026-12-27）。
   6. **G10 文本表面语义投影（终端 World/AT-SPI）与 G11 播报/变更合并**：最大化架构差异，
      需要下沉为 libliui 通用能力（P1）。**G10 与 G11 的 libliui 侧均已实现**
      （G10：libliui 381a826，`text_surface` 投影 + terminal 角色；G11：libliui 36e38e2，
-     三层 announce 入口 + 固定窗口 polite 合并）；Orca 端到端与 LAP 高频发布控制待 litty。
+     三层 announce 入口 + 固定窗口 polite 合并）；litty 已用 text_surface 投影
+     terminal 节点并经 LAP 快照与真实 AT-SPI 验证；G11 播报、选区/滚动动作与 LAP
+     高频发布控制仍待 litty。
   7. 次级项：跟随系统深浅色（portal color-scheme）、字体栅格化策略、窗口装饰绘制辅助、
      高质量模糊/backdrop 采样（P2）。
 - **设置属于应用层且是后期能力**，不放进 libliui 框架；初期不实现配置层，默认值必须完整可用。
@@ -234,7 +243,32 @@ LAP 即 libliui Agency Protocol。
 
 ---
 
-## 8. 参考来源
+## 8. 实现状态（2026-12-27）
+
+首版骨架已落地并在 KDE Plasma / Wayland 下验证（litty 仓库）：
+
+- **可运行终端**：Wayland + Vulkan 窗口、默认字体与深色主题、`$SHELL` 持久 PTY、
+  libghostty-vt 解析/快照/键盘编码（含 Kitty 键盘协议）、固定网格渲染（颜色/粗斜/
+  五种下划线/装饰/四种光标/盒线过程绘制）、标题跟随、resize。
+- **LAP World 与 Agent PTY 接口**：`--agency SOCKET`；`litty.window` + `litty.terminal`
+  （role=terminal，value/text.rects/caret/anchor 来自 `libliui_agency_text_surface_*`）；
+  `terminal.run` / `terminal.write` 直接写 PTY；`input.inject` 键注入；
+  `render.snapshot`（仅本窗口帧，bgra8/artifact）。
+- **AT-SPI 同源**：host `atspi_application_name = litty`，真实总线已验证 app/window/
+  terminal 角色、文本、caret 与逐字符几何。
+- **兼容性验证**：fish 4.9.3 + oh-my-posh 33.6.1 启动链；bash legacy 路径；
+  Tab 补全、上箭头历史、Ctrl+C、标题随前台命令变化；LAP 驱动完整回路。
+- **验证手段**：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI
+  客户端；渲染验证用 LAP `render.snapshot` 取本窗口帧，无需全屏截图。
+- **独有差异点（当前市面终端不具备）**：Agent 直接操作 PTY（非键鼠模拟），且其输入
+  回显与输出与人类输入共享同一屏幕、同一 World、同一 AT-SPI 投影。
+- **尚未实现**：选择/复制粘贴、滚轮回滚、IME、光标闪烁、透明与背景模糊（G4 应用侧）、
+  圆角/阴影/自绘装饰、滚动/选区/复制等 World 动作、G11 播报接入、Agent 独立 PTY
+  会话、运行期授权审批（当前开发期静态 Grant）、PNG 渲染与性能验收。
+
+---
+
+## 9. 参考来源
 
 - 竞品格局与差异化分析：[LANDSCAPE.md](LANDSCAPE.md)（2026-12-27 调研）
 - kitty 源码：<https://github.com/kovidgoyal/kitty>（`docs/performance.rst`、`docs/keyboard-protocol.rst`、

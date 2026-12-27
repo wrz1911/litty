@@ -1,0 +1,456 @@
+#include "terminal.hpp"
+
+#include "keys.hpp"
+
+#include <algorithm>
+#include <array>
+#include <utility>
+
+namespace litty {
+namespace {
+
+Rgb to_rgb(GhosttyColorRgb color) noexcept {
+    return Rgb{color.r, color.g, color.b};
+}
+
+Rgb mix(const Rgb &a, const Rgb &b) noexcept {
+    return Rgb{static_cast<std::uint8_t>((static_cast<unsigned>(a.r) + b.r) / 2),
+               static_cast<std::uint8_t>((static_cast<unsigned>(a.g) + b.g) / 2),
+               static_cast<std::uint8_t>((static_cast<unsigned>(a.b) + b.b) / 2)};
+}
+
+Rgb resolve(const GhosttyStyleColor &color, const GhosttyColorRgb *palette,
+            const Rgb &fallback) noexcept {
+    switch (color.tag) {
+    case GHOSTTY_STYLE_COLOR_PALETTE:
+        return to_rgb(palette[color.value.palette]);
+    case GHOSTTY_STYLE_COLOR_RGB:
+        return to_rgb(color.value.rgb);
+    default:
+        return fallback;
+    }
+}
+
+std::uint32_t first_codepoint(std::string_view text) noexcept {
+    if (text.empty()) {
+        return 0;
+    }
+    const auto lead = static_cast<unsigned char>(text[0]);
+    if (lead < 0x80) {
+        return lead;
+    }
+    const std::size_t expected =
+        (lead & 0xe0) == 0xc0 ? 2 : (lead & 0xf0) == 0xe0 ? 3 : 4;
+    if (text.size() < expected || expected == 4) {
+        return 0; // astral characters never match a 7-bit base codepoint
+    }
+    std::uint32_t value = lead & (expected == 2 ? 0x1f : 0x0f);
+    for (std::size_t i = 1; i < expected; ++i) {
+        const auto next = static_cast<unsigned char>(text[i]);
+        if ((next & 0xc0) != 0x80) {
+            return 0;
+        }
+        value = (value << 6) | (next & 0x3f);
+    }
+    return value;
+}
+
+} // namespace
+
+Terminal::Terminal(std::uint16_t cols, std::uint16_t rows, const Theme &theme)
+    : theme_(theme) {
+    GhosttyTerminal terminal = nullptr;
+    if (ghostty_terminal_new(nullptr, &terminal, cols, rows) != GHOSTTY_SUCCESS) {
+        return;
+    }
+    terminal_ = terminal;
+
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_USERDATA, this);
+    ghostty_terminal_set(
+        terminal_, GHOSTTY_TERMINAL_OPT_WRITE_PTY,
+        reinterpret_cast<const void *>(&Terminal::write_pty_callback));
+
+    GhosttyColorRgb foreground{theme_.foreground.r, theme_.foreground.g,
+                               theme_.foreground.b};
+    GhosttyColorRgb background{theme_.background.r, theme_.background.g,
+                               theme_.background.b};
+    GhosttyColorRgb cursor{theme_.cursor.r, theme_.cursor.g, theme_.cursor.b};
+    std::array<GhosttyColorRgb, 256> palette{};
+    for (std::size_t i = 0; i < palette.size(); ++i) {
+        palette[i] = GhosttyColorRgb{theme_.palette[i].r, theme_.palette[i].g,
+                                     theme_.palette[i].b};
+    }
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND,
+                         &foreground);
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND,
+                         &background);
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &cursor);
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE,
+                         palette.data());
+    const bool blink = false;
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK,
+                         &blink);
+
+    GhosttyRenderState state = nullptr;
+    if (ghostty_render_state_new(nullptr, &state) != GHOSTTY_SUCCESS) {
+        return;
+    }
+    render_state_ = state;
+
+    GhosttyRenderStateRowIterator iterator = nullptr;
+    if (ghostty_render_state_row_iterator_new(nullptr, &iterator) !=
+        GHOSTTY_SUCCESS) {
+        return;
+    }
+    row_iterator_ = iterator;
+
+    GhosttyRenderStateRowCells cells = nullptr;
+    if (ghostty_render_state_row_cells_new(nullptr, &cells) != GHOSTTY_SUCCESS) {
+        return;
+    }
+    row_cells_ = cells;
+
+    GhosttyKeyEncoder encoder = nullptr;
+    if (ghostty_key_encoder_new(nullptr, &encoder) != GHOSTTY_SUCCESS) {
+        return;
+    }
+    encoder_ = encoder;
+
+    GhosttyKeyEvent event = nullptr;
+    if (ghostty_key_event_new(nullptr, &event) != GHOSTTY_SUCCESS) {
+        return;
+    }
+    key_event_ = event;
+}
+
+Terminal::~Terminal() {
+    if (key_event_ != nullptr) {
+        ghostty_key_event_free(key_event_);
+    }
+    if (encoder_ != nullptr) {
+        ghostty_key_encoder_free(encoder_);
+    }
+    if (row_cells_ != nullptr) {
+        ghostty_render_state_row_cells_free(row_cells_);
+    }
+    if (row_iterator_ != nullptr) {
+        ghostty_render_state_row_iterator_free(row_iterator_);
+    }
+    if (render_state_ != nullptr) {
+        ghostty_render_state_free(render_state_);
+    }
+    if (terminal_ != nullptr) {
+        ghostty_terminal_free(terminal_);
+    }
+}
+
+bool Terminal::ok() const noexcept {
+    return terminal_ != nullptr && render_state_ != nullptr &&
+           row_iterator_ != nullptr && row_cells_ != nullptr &&
+           encoder_ != nullptr && key_event_ != nullptr;
+}
+
+void Terminal::write_pty_callback(GhosttyTerminal /*terminal*/, void *userdata,
+                                  const std::uint8_t *data, std::size_t len) {
+    auto *self = static_cast<Terminal *>(userdata);
+    if (self != nullptr && self->write_pty_ && data != nullptr && len > 0) {
+        self->write_pty_(std::string_view{reinterpret_cast<const char *>(data),
+                                          len});
+    }
+}
+
+void Terminal::set_write_pty(std::function<void(std::string_view)> callback) {
+    write_pty_ = std::move(callback);
+}
+
+void Terminal::write(std::string_view data) {
+    if (!ok() || data.empty()) {
+        return;
+    }
+    ghostty_terminal_vt_write(terminal_,
+                              reinterpret_cast<const std::uint8_t *>(data.data()),
+                              data.size());
+}
+
+void Terminal::resize(std::uint16_t cols, std::uint16_t rows,
+                      std::uint32_t cell_width_px,
+                      std::uint32_t cell_height_px) {
+    if (!ok()) {
+        return;
+    }
+    ghostty_terminal_resize(terminal_, cols, rows,
+                            std::max<std::uint32_t>(1, cell_width_px),
+                            std::max<std::uint32_t>(1, cell_height_px));
+}
+
+std::string Terminal::title() const {
+    if (!ok()) {
+        return {};
+    }
+    GhosttyString value{};
+    if (ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_TITLE, &value) !=
+            GHOSTTY_SUCCESS ||
+        value.ptr == nullptr || value.len == 0) {
+        return {};
+    }
+    return std::string{reinterpret_cast<const char *>(value.ptr), value.len};
+}
+
+Snapshot Terminal::snapshot() {
+    Snapshot snap;
+    if (!ok()) {
+        return snap;
+    }
+    if (ghostty_render_state_update(render_state_, terminal_) !=
+        GHOSTTY_SUCCESS) {
+        return snap;
+    }
+
+    GhosttyRenderStateColors colors = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
+    if (ghostty_render_state_get(render_state_, GHOSTTY_RENDER_STATE_DATA_COLORS,
+                                 &colors) != GHOSTTY_SUCCESS) {
+        return snap;
+    }
+    std::uint16_t cols = 0;
+    std::uint16_t rows = 0;
+    ghostty_render_state_get(render_state_, GHOSTTY_RENDER_STATE_DATA_COLS, &cols);
+    ghostty_render_state_get(render_state_, GHOSTTY_RENDER_STATE_DATA_ROWS, &rows);
+    if (cols == 0 || rows == 0) {
+        return snap;
+    }
+    snap.cols = cols;
+    snap.rows = rows;
+    snap.background = to_rgb(colors.background);
+    snap.foreground = to_rgb(colors.foreground);
+    snap.cursor_color =
+        colors.cursor_has_value ? to_rgb(colors.cursor) : theme_.cursor;
+    snap.lines.resize(rows);
+
+    GhosttyRenderStateCursor cursor = GHOSTTY_INIT_SIZED(GhosttyRenderStateCursor);
+    if (ghostty_render_state_get(render_state_, GHOSTTY_RENDER_STATE_DATA_CURSOR,
+                                 &cursor) == GHOSTTY_SUCCESS &&
+        cursor.viewport_has_value) {
+        snap.cursor.in_viewport = true;
+        snap.cursor.visible = cursor.visible;
+        snap.cursor.blinking = cursor.blinking;
+        snap.cursor.wide_tail = cursor.wide_tail;
+        snap.cursor.column = cursor.viewport_x;
+        snap.cursor.row = cursor.viewport_y;
+        snap.cursor.style = static_cast<std::uint8_t>(cursor.visual_style);
+    }
+
+    if (ghostty_render_state_get(render_state_,
+                                 GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR,
+                                 &row_iterator_) != GHOSTTY_SUCCESS) {
+        return snap;
+    }
+    while (ghostty_render_state_row_iterator_next(row_iterator_)) {
+        std::int32_t viewport_y = -1;
+        if (ghostty_render_state_row_get(row_iterator_,
+                                         GHOSTTY_RENDER_STATE_ROW_DATA_VIEWPORT_Y,
+                                         &viewport_y) != GHOSTTY_SUCCESS ||
+            viewport_y < 0 || viewport_y >= static_cast<std::int32_t>(rows)) {
+            continue;
+        }
+        if (ghostty_render_state_row_get(row_iterator_,
+                                         GHOSTTY_RENDER_STATE_ROW_DATA_CELLS,
+                                         &row_cells_) != GHOSTTY_SUCCESS) {
+            continue;
+        }
+        auto &line = snap.lines[static_cast<std::size_t>(viewport_y)];
+        std::uint16_t column = 0;
+        while (ghostty_render_state_row_cells_next(row_cells_)) {
+            const std::uint16_t x = column++;
+
+            GhosttyCell raw = 0;
+            ghostty_render_state_row_cells_get(
+                row_cells_, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw);
+            GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
+            ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide);
+            if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL ||
+                wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) {
+                continue;
+            }
+
+            GhosttyStyle style{};
+            if (ghostty_render_state_row_cells_get(
+                    row_cells_, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE,
+                    &style) != GHOSTTY_SUCCESS) {
+                style = GhosttyStyle{};
+            }
+
+            // Grapheme cluster as UTF-8: query the needed size first.
+            GhosttyBuffer requested{};
+            std::string text;
+            const GhosttyResult text_result =
+                ghostty_render_state_row_cells_get(
+                    row_cells_,
+                    GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8,
+                    &requested);
+            if (text_result == GHOSTTY_OUT_OF_SPACE && requested.len > 0) {
+                text_buffer_.resize(requested.len);
+                GhosttyBuffer out{text_buffer_.data(), text_buffer_.size(), 0};
+                if (ghostty_render_state_row_cells_get(
+                        row_cells_,
+                        GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8,
+                        &out) == GHOSTTY_SUCCESS &&
+                    out.len > 0) {
+                    text.assign(reinterpret_cast<const char *>(text_buffer_.data()),
+                                out.len);
+                }
+            } else if (text_result == GHOSTTY_SUCCESS && requested.len > 0 &&
+                       requested.ptr != nullptr) {
+                text.assign(reinterpret_cast<const char *>(requested.ptr),
+                            requested.len);
+            }
+
+            GhosttyColorRgb own_bg{};
+            Rgb bg = snap.background;
+            if (ghostty_render_state_row_cells_get(
+                    row_cells_, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR,
+                    &own_bg) == GHOSTTY_SUCCESS) {
+                bg = to_rgb(own_bg);
+            }
+
+            Rgb fg = resolve(style.fg_color, colors.palette, snap.foreground);
+            if ((style.flags & GHOSTTY_STYLE_FLAG_BOLD) != 0 &&
+                style.fg_color.tag == GHOSTTY_STYLE_COLOR_PALETTE &&
+                style.fg_color.value.palette < 8) {
+                fg = to_rgb(colors.palette[style.fg_color.value.palette + 8]);
+            }
+            if ((style.flags & GHOSTTY_STYLE_FLAG_FAINT) != 0) {
+                fg = mix(fg, bg);
+            }
+            if ((style.flags & GHOSTTY_STYLE_FLAG_INVERSE) != 0) {
+                std::swap(fg, bg);
+            }
+            Rgb underline_color = fg;
+            if (style.underline_color.tag != GHOSTTY_STYLE_COLOR_NONE) {
+                underline_color =
+                    resolve(style.underline_color, colors.palette, fg);
+            }
+
+            const bool has_bg = bg != snap.background;
+            if (text.empty() && !has_bg) {
+                continue;
+            }
+
+            Cell cell;
+            cell.text = std::move(text);
+            cell.column = x;
+            cell.span = wide == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1;
+            cell.style.fg = fg;
+            cell.style.bg = bg;
+            cell.style.underline_color = underline_color;
+            cell.style.bold = (style.flags & GHOSTTY_STYLE_FLAG_BOLD) != 0;
+            cell.style.italic = (style.flags & GHOSTTY_STYLE_FLAG_ITALIC) != 0;
+            cell.style.invisible =
+                (style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) != 0;
+            cell.style.strikethrough =
+                (style.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH) != 0;
+            cell.style.overline =
+                (style.flags & GHOSTTY_STYLE_FLAG_OVERLINE) != 0;
+            const auto underline =
+                static_cast<std::uint8_t>((style.flags >> GHOSTTY_STYLE_UNDERLINE_SHIFT) & 0x7u);
+            cell.style.underline = underline <= 5 ? underline : 0;
+            line.push_back(std::move(cell));
+        }
+    }
+    return snap;
+}
+
+std::vector<std::uint8_t> Terminal::encode_key(const KeyInput &input) {
+    std::vector<std::uint8_t> out;
+    if (!ok()) {
+        return out;
+    }
+    const GhosttyKey key = map_keysym(input.keysym);
+    if (key == GHOSTTY_KEY_UNIDENTIFIED) {
+        // Layouts whose characters have no W3C key mapping (for example
+        // composed Latin or non-Latin text) still type their text.
+        if (!input.pressed || input.text.empty()) {
+            return out;
+        }
+        std::string bytes{input.text};
+        if ((input.mods & GHOSTTY_MODS_CTRL) != 0 && bytes.size() == 1) {
+            unsigned char c = static_cast<unsigned char>(bytes[0]);
+            if (c >= 'a' && c <= 'z') {
+                c = static_cast<unsigned char>(c - 'a' + 1);
+            } else if (c >= 'A' && c <= 'Z') {
+                c = static_cast<unsigned char>(c - 'A' + 1);
+            } else if (c == '?') {
+                c = 0x7f;
+            }
+            if (c < 0x20 || c == 0x7f) {
+                bytes.assign(1, static_cast<char>(c));
+            }
+        }
+        if ((input.mods & GHOSTTY_MODS_ALT) != 0) {
+            bytes.insert(bytes.begin(), '\x1b');
+        }
+        out.assign(bytes.begin(), bytes.end());
+        return out;
+    }
+
+    ghostty_key_encoder_set_from_terminal(encoder_, terminal_);
+    const GhosttyKeyAction action =
+        input.repeat ? GHOSTTY_KEY_ACTION_REPEAT
+                     : (input.pressed ? GHOSTTY_KEY_ACTION_PRESS
+                                      : GHOSTTY_KEY_ACTION_RELEASE);
+    ghostty_key_event_set_action(key_event_, action);
+    ghostty_key_event_set_key(key_event_, key);
+    ghostty_key_event_set_mods(
+        key_event_, input.mods & (GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_CTRL |
+                                  GHOSTTY_MODS_ALT | GHOSTTY_MODS_SUPER));
+    // libliui omits control characters from text, but the Ghostty encoder
+    // expects the unmodified character for Ctrl combinations. The keysym is
+    // printable ASCII with the layout's Shift applied.
+    std::string reconstructed;
+    std::string_view text = input.text;
+    const std::uint32_t base = unshifted_codepoint(input.keysym);
+    if (text.empty() && input.pressed &&
+        (input.mods & GHOSTTY_MODS_CTRL) != 0 &&
+        input.keysym >= 0x20 && input.keysym < 0x7f) {
+        reconstructed.assign(1, static_cast<char>(input.keysym));
+        text = reconstructed;
+    }
+    GhosttyString utf8{};
+    if (!text.empty()) {
+        utf8.ptr = reinterpret_cast<const std::uint8_t *>(text.data());
+        utf8.len = text.size();
+    }
+    ghostty_key_event_set_utf8(key_event_, utf8);
+    ghostty_key_event_set_unshifted_codepoint(key_event_, base);
+    // libliui does not report consumed modifiers. Shift is consumed when the
+    // produced character differs from the key's unshifted codepoint; that is
+    // exactly when the encoder should treat Shift as text composition rather
+    // than as a binding modifier.
+    GhosttyMods consumed = 0;
+    if ((input.mods & GHOSTTY_MODS_SHIFT) != 0 && base != 0 &&
+        !text.empty() && first_codepoint(text) != base) {
+        consumed |= GHOSTTY_MODS_SHIFT;
+    }
+    ghostty_key_event_set_consumed_mods(key_event_, consumed);
+
+    std::size_t written = 0;
+    GhosttyResult result =
+        ghostty_key_encoder_encode(encoder_, key_event_, nullptr, 0, &written);
+    if (result == GHOSTTY_SUCCESS) {
+        return out; // nothing to send
+    }
+    if (result != GHOSTTY_OUT_OF_SPACE || written == 0) {
+        return out;
+    }
+    out.resize(written);
+    std::size_t actual = 0;
+    result = ghostty_key_encoder_encode(encoder_, key_event_, out.data(),
+                                        out.size(), &actual);
+    if (result != GHOSTTY_SUCCESS) {
+        out.clear();
+        return out;
+    }
+    out.resize(actual);
+    return out;
+}
+
+} // namespace litty

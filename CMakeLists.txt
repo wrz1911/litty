@@ -1,0 +1,85 @@
+cmake_minimum_required(VERSION 3.25)
+project(litty VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 26)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GHOSTTY_VT REQUIRED IMPORTED_TARGET libghostty-vt)
+pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
+
+# litty is developed next to the libliui checkout. Prefer an installed libliui
+# package; fall back to the adjacent source and build trees so a fresh checkout
+# of both repositories builds without installing anything system-wide.
+set(LITTY_LIBLIUI_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../libliui"
+    CACHE PATH "libliui source tree")
+set(LITTY_LIBLIUI_BUILD_DIR
+    "${CMAKE_CURRENT_SOURCE_DIR}/../libliui/build-jing-release"
+    CACHE PATH "libliui build tree")
+
+find_package(libliui CONFIG QUIET)
+set(LITTY_LIBLIUI_RPATH "")
+if(libliui_FOUND)
+    set(LITTY_LIBLIUI_TARGETS libliui::core libliui::unix libliui::agency
+        libliui::agency_host)
+    message(STATUS "litty: using installed libliui")
+else()
+    if(NOT EXISTS "${LITTY_LIBLIUI_BUILD_DIR}/liblibliui_core.so")
+        message(FATAL_ERROR
+            "litty: libliui was not found. Install libliui, or build it in "
+            "${LITTY_LIBLIUI_BUILD_DIR} (or set LITTY_LIBLIUI_BUILD_DIR).")
+    endif()
+    foreach(component IN ITEMS core unix agency agency_host)
+        add_library(libliui::${component} SHARED IMPORTED)
+        set_target_properties(libliui::${component} PROPERTIES
+            IMPORTED_LOCATION
+                "${LITTY_LIBLIUI_BUILD_DIR}/liblibliui_${component}.so"
+            INTERFACE_INCLUDE_DIRECTORIES
+                "${LITTY_LIBLIUI_SOURCE_DIR}/include")
+    endforeach()
+    set(LITTY_LIBLIUI_TARGETS libliui::core libliui::unix libliui::agency
+        libliui::agency_host)
+    set(LITTY_LIBLIUI_RPATH "${LITTY_LIBLIUI_BUILD_DIR}")
+    message(STATUS "litty: using libliui build tree ${LITTY_LIBLIUI_BUILD_DIR}")
+endif()
+
+add_library(litty_core STATIC
+    src/app.cpp
+    src/keys.cpp
+    src/lap.cpp
+    src/terminal.cpp
+    src/theme.cpp)
+target_include_directories(litty_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(litty_core PUBLIC
+    ${LITTY_LIBLIUI_TARGETS}
+    PkgConfig::GHOSTTY_VT
+    PkgConfig::XKBCOMMON)
+find_package(nlohmann_json 3.11 CONFIG QUIET)
+if(nlohmann_json_FOUND)
+    target_link_libraries(litty_core PUBLIC nlohmann_json::nlohmann_json)
+endif()
+target_compile_options(litty_core PRIVATE -Wall -Wextra)
+
+add_executable(litty src/main.cpp)
+target_link_libraries(litty PRIVATE litty_core)
+if(LITTY_LIBLIUI_RPATH)
+    set_target_properties(litty PROPERTIES BUILD_RPATH "${LITTY_LIBLIUI_RPATH}")
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(litty_terminal_test tests/terminal_test.cpp)
+    target_link_libraries(litty_terminal_test PRIVATE litty_core)
+    if(LITTY_LIBLIUI_RPATH)
+        set_target_properties(litty_terminal_test
+            PROPERTIES BUILD_RPATH "${LITTY_LIBLIUI_RPATH}")
+    endif()
+    add_test(NAME litty.terminal COMMAND litty_terminal_test)
+    set_tests_properties(litty.terminal PROPERTIES TIMEOUT 30)
+endif()

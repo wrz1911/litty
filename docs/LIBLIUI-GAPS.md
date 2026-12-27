@@ -22,13 +22,13 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 | G2 | 持久 PTY 会话形态 | P0 · 已实现 | 已公开 `libliui_unix_pty_session_*` 与 `PtySession`（libliui 6f17712） |
 | G3 | 逐格文本渲染入口与逐字形度量 | P0 · 已实现 | 已公开 `draw_text_cells` 与过程绘制框线/块字符（libliui 33c503c、408c1f0） |
 | G4 | 合成器背景模糊协议 | P1 · libliui 侧已实现 | 已接入 `ext-background-effect-v1`，KWin 实测可见模糊（libliui 22793b4）；应用层不透明度联动待 litty |
-| G5 | 文字装饰多风格与合成粗斜体 | P1 · libliui 侧已实现 | 多风格下划线 + 缺字面合成粗斜（libliui 0fec614）；SGR 映射与截图验收待 litty |
+| G5 | 文字装饰多风格与合成粗斜体 | P1 · libliui 侧已实现 | 多风格下划线 + 缺字面合成粗斜（libliui 0fec614）；litty 已映射 SGR 4:0–4:5 与粗/斜（缺面合成）并通过窗口帧验证（2026-12-27） |
 | G6 | 跟随系统深浅色（portal color-scheme） | P2 | 只读 reduced-motion / contrast |
 | G7 | 字体栅格化策略 | P2 | 固定灰度 + 1/4px 子像素；有 1–4× 超采样 |
 | G8 | 窗口装饰绘制辅助 | P2 | 只有阴影边距 + 透明清屏，无内置装饰绘制 |
 | G9 | 高质量模糊 / backdrop 采样 | P2 | Layer blur 为 9×9 近似；Material 不读 backdrop |
-| G10 | 文本表面语义投影（World / AT-SPI） | P1 · libliui 侧已实现 | 已公开文本表面投影与 terminal 角色（libliui 381a826）；Orca 端到端待 litty |
-| G11 | 主动播报与变更合并（announce / text.changed） | P1 · libliui 侧已实现 | 已公开三层 announce 入口与固定窗口 polite 合并（libliui 36e38e2）；Orca/LAP 端到端待 litty |
+| G10 | 文本表面语义投影（World / AT-SPI） | P1 · libliui 侧已实现 | 已公开文本表面投影与 terminal 角色（libliui 381a826）；litty 已投影 terminal 节点，经 LAP 快照与真实 AT-SPI 验证；选区/滚动动作与 Orca 端到端待 litty |
+| G11 | 主动播报与变更合并（announce / text.changed） | P1 · libliui 侧已实现 | 已公开三层 announce 入口与固定窗口 polite 合并（libliui 36e38e2）；litty 尚未接入播报；Orca/LAP 端到端待验证 |
 
 > **最大架构差异**：无障碍（AT-SPI）与 LAP 同源共 World；G10/G11 是把这项差异发挥出来
 > 并下沉到 libliui 的关键项。
@@ -244,9 +244,10 @@ struct_size 仍合法）；只有 underline 使用该样式，strikethrough/over
 无斜体时自动合成斜体。验证：`core.cpp_application`（样式值/旧尺寸、JetBrains 与
 CJK 合成元数据）、`core.canvas_core_offscreen`（五种下划线图案像素、合成粗体墨量
 +≥10%、合成斜体 centroid 右移 >1px）、`core.xun_draw`、ABI/索引通过；临时 PPM
-样张人工确认 SGR 4:1–4:5 与 CJK 合成样例（转储代码已移除）。**仍待**：litty 将
-VT SGR 4:0–4:5 与 bold/italic 映射到这些样式并做实际终端截图对比；OpenType 特性
-选择（默认关连字/`zero` 等）未实现，留作后续。下方保留原缺口记录作背景。
+样张人工确认 SGR 4:1–4:5 与 CJK 合成样例（转储代码已移除）。
+**litty 应用情况（2026-12-27）**：litty 已把 VT SGR 4:0–4:5 与 bold/italic
+（缺面合成）映射到这些样式，并经 LAP 窗口帧验证；OpenType 特性选择（默认关连字/`zero`
+等）未实现，留作后续。下方保留原缺口记录作背景。
 
 **现状**
 - 文本样式标志只有 bold / underline / strikethrough / overline / italic + weight +
@@ -483,12 +484,13 @@ World 文本节点，而非逐字 set_node）、大文本性能验收。下方�
 3. **G3 逐格文本渲染与度量** —— 已实现（libliui 33c503c、408c1f0，含过程绘制框线/块字符）；
    **G10/G11 的投影设计应与 G3 一起确定**。
 4. **G10/G11 文本表面语义投影与播报/变更合并** —— 两者的 libliui 侧均已实现
-   （G10：libliui 381a826；G11：libliui 36e38e2）；Orca 端到端、LAP 高频发布控制与
-   大文本性能验收待 litty。
+   （G10：libliui 381a826；G11：libliui 36e38e2）；litty 已用 G10 投影 terminal
+   节点并经 LAP 与真实 AT-SPI 验证（含 Agent 直接 PTY 接口的输入/输出投影）；
+   G11 尚未接入；Orca 端到端、LAP 高频发布控制与大文本性能验收待 litty。
 5. **G4 背景模糊协议** —— libliui 侧已实现（libliui 22793b4）；应用层不透明度
    联动与圆角区域待 litty。
-6. **G5 装饰/合成粗斜** —— libliui 侧已实现（libliui 0fec614）；SGR 映射与截图
-   验收待 litty。**G6 color-scheme** 仍待做，中/小。
+6. **G5 装饰/合成粗斜** —— libliui 侧已实现（libliui 0fec614）；litty 已完成
+   SGR 映射与窗口帧验证（2026-12-27）。**G6 color-scheme** 仍待做，中/小。
 7. **G7–G9** —— 按样张与实际需要决定。
 
 ## 待验证（真实 KWin 会话）
