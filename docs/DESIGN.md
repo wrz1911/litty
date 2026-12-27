@@ -214,7 +214,8 @@ LAP 即 libliui Agency Protocol。
      三层 announce 入口 + 固定窗口 polite 合并）；litty 已用 text_surface 投影
      terminal 节点并经 LAP 快照与真实 AT-SPI 验证；G11 播报与 LAP 高频发布控制
      仍待 litty。
-  7. 次级项：跟随系统深浅色（portal color-scheme）、字体栅格化策略、窗口装饰绘制辅助、
+  7. 次级项：跟随系统深浅色（G6，libliui 侧已实现 libliui bc7cd1a 的 color-scheme
+     读取/监听 API，litty 待接入）、字体栅格化策略、窗口装饰绘制辅助、
      高质量模糊/backdrop 采样（P2）。
 - **设置属于应用层且是后期能力**，不放进 libliui 框架；初期不实现配置层，默认值必须完整可用。
 - **造一张静态视觉样张**：用 libliui Canvas 画一屏模拟终端文本作为视觉规格与回归基准。
@@ -353,7 +354,8 @@ LAP 即 libliui Agency Protocol。
 - **独有差异点（当前市面终端不具备）**：Agent 直接操作 PTY（非键鼠模拟），且其输入
   回显与输出与人类输入共享同一屏幕、同一 World、同一 AT-SPI 投影；Agent 还可通过
   `terminal.session.open` 创建自己的独立 PTY 标签并按节点操作。
-- **尚未实现**：设置/配置层（后期）、DSH/Node LAP 客户端（后期）。
+- **尚未实现**：跟随系统深浅色接入（G6 libliui 侧已实现，litty 待接入）、
+  设置/配置层（后期）、DSH/Node LAP 客户端（后期）。
 
 ---
 

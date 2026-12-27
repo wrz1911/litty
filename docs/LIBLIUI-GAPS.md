@@ -23,7 +23,7 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 | G3 | 逐格文本渲染入口与逐字形度量 | P0 · 已实现 | 已公开 `draw_text_cells` 与过程绘制框线/块字符（libliui 33c503c、408c1f0） |
 | G4 | 合成器背景模糊协议 | P1 · libliui 侧已实现 | 已接入 `ext-background-effect-v1`，KWin 实测可见模糊（libliui 22793b4）；litty 已联动（窗口透明、默认背景不透明度 0.88、能力可用才生效，2026-12-27）；圆角模糊区域已实现（libliui 821e809 `set_background_blur_radius`，2r+1 矩形近似；litty 12px/最大化等为 0；WAYLAND_DEBUG 验证 25 个矩形，2026-12-28） |
 | G5 | 文字装饰多风格与合成粗斜体 | P1 · libliui 侧已实现 | 多风格下划线 + 缺字面合成粗斜（libliui 0fec614）；litty 已映射 SGR 4:0–4:5 与粗/斜（缺面合成）并通过窗口帧验证（2026-12-27） |
-| G6 | 跟随系统深浅色（portal color-scheme） | P2 | 只读 reduced-motion / contrast |
+| G6 | 跟随系统深浅色（portal color-scheme） | P2 · libliui 侧已实现 | libliui bc7cd1a：读取并监听 `org.freedesktop.appearance` 的 `color-scheme`（0/1/2），公开 `libliui_core_color_scheme_read` / `libliui_core_application_watch_color_scheme`（C++ `Application::read_color_scheme` / `watch_color_scheme`）；假 portal（ReadOne 与旧 Read 回退、回调内取消）与真实 KDE portal 读取验证；litty 尚未接入 |
 | G7 | 字体栅格化策略 | P2 | 固定灰度 + 1/4px 子像素；有 1–4× 超采样 |
 | G8 | 窗口装饰绘制辅助 | P2 | 只有阴影边距 + 透明清屏，无内置装饰绘制；2026-12-28 litty 用现有 Canvas `draw_shadow_cutout` 在 CSD margin（24px，resize band 16px）绘制圆角软阴影（blur 14/黑 0.40），最大化/平铺/全屏时边距与阴影消失；libliui 侧仍无内置装饰绘制 |
 | G9 | 高质量模糊 / backdrop 采样 | P2 | Layer blur 为 9×9 近似；Material 不读 backdrop |
@@ -287,6 +287,13 @@ CJK 合成元数据）、`core.canvas_core_offscreen`（五种下划线图案像
 
 ## G6. 跟随系统深浅色（portal color-scheme） —— P2
 
+**状态（2026-12-28）**：libliui 侧已实现（`bc7cd1a`）：`Appearance.color_scheme`
+读取与 `SettingChanged` 监听；公开读取与 Application 监听 API（仅 color-scheme
+变化回调，库不自动切换主题）；`core.color_scheme_api` 与
+`core.color_scheme_portal`（`dbus-run-session` 假 portal，含旧 `Read` 回退与回调内
+取消）通过，真实 KDE portal 读到 `color-scheme=2`（未切换系统主题）。**litty 待接入**
+（下一步：新增浅色主题，按 color-scheme 在内置深色/浅色间选择并运行时切换）。
+
 **现状**
 - 只读 `org.freedesktop.appearance` 的 `reduced-motion` 与 `contrast`
   （[system_appearance.cpp](/home/wrz/jing/libliui/src/core/detail/core/system_appearance.cpp:52)）；
@@ -514,7 +521,8 @@ speech-dispatcher 送达 TTS 层（见 litty docs/A11Y-ORCA.md）。**仍待**�
    默认不透明度联动（2026-12-27，KWin 协议请求与窗口帧 alpha 验证）；圆角模糊区域
    已实现（libliui 821e809；2026-12-28，WAYLAND_DEBUG 验证 25 个矩形）。
 6. **G5 装饰/合成粗斜** —— libliui 侧已实现（libliui 0fec614）；litty 已完成
-   SGR 映射与窗口帧验证（2026-12-27）。**G6 color-scheme** 仍待做，中/小。
+   SGR 映射与窗口帧验证（2026-12-27）。**G6 color-scheme** libliui 侧已实现
+   （libliui bc7cd1a，公开读取/监听 API），litty 待接入。
 7. **G7–G9** —— 按样张与实际需要决定。
 
 ## 待验证（真实 KWin 会话）
