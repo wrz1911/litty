@@ -33,16 +33,14 @@
   `terminal.status` 报告滚动条位置/光标/活动屏幕/键盘模式。
 - 选区与复制粘贴：鼠标拖选、双击选词、三击选行；Ctrl+Shift+C 复制、
   Ctrl+Shift+V 粘贴（按终端模式做 bracketed paste 编码）；选区高亮。
-- 默认外观：窗口透明 + 合成器背景模糊（支持时默认开启，背景不透明度深色 0.88 /
-  浅色 0.92；
+- 默认外观：窗口透明 + 合成器背景模糊（支持时默认开启，背景不透明度 0.88；
   合成器不支持模糊时保持不透明；支持模糊时窗口背景为 12px 圆角，模糊区域也按
   圆角裁剪（`set_background_blur_radius`，2*12+1 个矩形近似），不向透明角扩散）；
   CSD 阴影：24px 透明 margin + 16px resize band，应用在圆角内容外绘制软阴影
   （blur 14 / 黑 0.40），最大化/平铺/全屏时边距与阴影自动消失；
-  跟随系统深浅色：启动读取 portal `org.freedesktop.appearance` 的 `color-scheme`
-  （2=浅色用内置浅色主题；0/1 或 portal 不可用保持深色默认），运行期监听变化并
-  即时重设所有终端配色后重绘，保留会话与回滚（浅色主题背景 `{244,245,248}`@0.92、
-  前景 `{32,35,42}`，低眩光浅色 ANSI 调色板）；
+  默认深色主题：打开即为深色，不读取/不监听 portal `color-scheme`（2026-12-28
+  产品决定）；浅色主题（背景 `{244,245,248}`@0.92、前景 `{32,35,42}` 等）与
+  运行期 `Terminal::set_theme` 保留，供后期设置层使用；
   光标闪烁（DEC 模式 12，530ms，聚焦时闪烁，按键输入重置）。
 - IME（text-input-v3）：光标矩形随终端光标更新；preedit 在光标处带下划线显示，
   commit / delete_before / delete_after 写入 PTY；LAP `input.inject` 支持 text/ime
@@ -140,12 +138,10 @@
   polite/assertive（事件 `(1,0,…)`/`(2,0,…)`，优先级 HIGH/HIGHEST）、`terminal.run`
   自动播报与后台 Agent 标签公告均出现在 `SPEECH OUTPUT`；连接本地 speech-dispatcher
   后实际发送 `<speak>…</speak>` 到 TTS 层（dummy 模块，不验证音频合成）。
-- 主题跟随系统（2026-12-28）：真实 KDE portal（`color-scheme=2`）下 litty 启动为
-  浅色，窗口帧采样背景 `(243,244,247,235)`、顶栏 `(230,232,237,255)`；私有 D-Bus
-  假 portal 依次发送 `SettingChanged`(1)/(2)，帧采样观察到浅→深→浅
-  （`render.snapshot` 首个抓帧可能滞后一帧）；无 portal 的私有会话回退深色默认；
-  浅色下 LAP `terminal.status`/echo 回归通过；单测覆盖 `theme_for_scheme`、运行期
-  `Terminal::set_theme` 与 SGR 调色板重新解析。
+- 默认深色主题（2026-12-28）：真实 KDE portal `color-scheme=2` 下 litty 启动仍为
+  深色，窗口帧背景 `(27,30,36,224)`、顶栏 `(22,25,30,255)`；启动不再读取/监听
+  portal color-scheme；浅色主题、`theme_for_scheme` 与运行期 `Terminal::set_theme`
+  仍由单测覆盖（SGR 调色板重新解析），保留给后期设置层，真实运行时不自动切换。
 - 终端格背景无缝（2026-12-28，fish 4.9.3 + oh-my-posh 33.6.1 kushal 主题）：
   1.5× 缩放下格宽 13.5 物理像素；修复前每 27px 出现一条抗锯齿浅色竖线
   （154/181/208 列 `(126,211,251,250)`），行边缘半像素发白。根因在 litty
@@ -160,17 +156,17 @@
 - libliui 基础缺口：v1 所需的 G1–G6、G10、G11 已补齐并验证；G7（字体栅格化）
   维持现状、G9（高质量模糊/backdrop）不做，均为按需项；G8（窗口装饰）由 litty
   用现有 Canvas 自绘满足（详见 [docs/LIBLIUI-GAPS.md](docs/LIBLIUI-GAPS.md)）。
-- 终端 v1（DESIGN）：Wayland/Vulkan 窗口、默认字体与深浅主题、持久 PTY、格子渲染、
+- 终端 v1（DESIGN）：Wayland/Vulkan 窗口、默认字体与深色主题、持久 PTY、格子渲染、
   选区/复制粘贴、滚轮回滚、IME、resize/标题/光标、CSD 自绘顶栏与阴影、默认背景
   模糊与圆角、LAP + AT-SPI 同源 World、Agent 直接 PTY 与独立标签、Orca 端到端朗读、
   运行期授权审批均已在真实 KDE/KWin 会话验证；长跑与事件日志内存有界（见
   [docs/PERFORMANCE.md](docs/PERFORMANCE.md)）。
 - 跨出 v1 范围额外完成：多标签页、Agent 独立 PTY 会话（`terminal.session.open`）、
-  Orca 朗读与系统深浅色跟随。后期项见下。
+  Orca 朗读，以及浅色主题/运行期重着色能力（保留供后期设置层）。后期项见下。
 
 ## 尚未实现
 
-设置/配置层（后期）、DSH/Node LAP 客户端（后期）等。
+设置/配置层（含浅色主题/跟随系统开关，后期）、DSH/Node LAP 客户端（后期）等。
 
 ## 构建与运行
 

@@ -143,7 +143,6 @@ private:
     void on_write_timer(Session &session);
     void drain_pty(Session &session);
     void update_titles();
-    void apply_color_scheme(std::uint32_t scheme);
     void render(Canvas &canvas, Session &session, const Snapshot &snap);
     Session *add_session(bool activate, std::string node_id = {},
                          std::string label = {});
@@ -187,7 +186,6 @@ private:
 
     Theme theme_ = default_theme();
     std::unique_ptr<Application> app_;
-    std::optional<EventSource> color_scheme_watch_;
     std::unique_ptr<Window> window_;
     std::unique_ptr<Lap> lap_;
     std::optional<EventSource> lap_timer_;
@@ -1062,22 +1060,6 @@ void LittyApp::update_titles() {
     }
 }
 
-void LittyApp::apply_color_scheme(std::uint32_t scheme) {
-    Theme next = theme_for_scheme(scheme);
-    if (next == theme_) {
-        return;
-    }
-    theme_ = next;
-    for (auto &item : sessions_) {
-        if (item != nullptr && item->terminal != nullptr) {
-            item->terminal->set_theme(theme_);
-        }
-    }
-    if (window_) {
-        (void)window_->request_frame();
-    }
-}
-
 Session *LittyApp::active_session() const {
     if (sessions_.empty() || active_ >= sessions_.size()) {
         return nullptr;
@@ -1671,14 +1653,9 @@ int LittyApp::run(const Options &options) {
         return 1;
     }
     app_ = std::make_unique<Application>(std::move(*application));
-
-    // Follow the desktop appearance when it expresses a preference: light
-    // selects the light theme, dark/no preference keeps the dark default.
-    // Without a portal the read fails and the default theme stays unchanged.
-    if (const auto scheme = Application::read_color_scheme();
-        scheme.has_value()) {
-        theme_ = theme_for_scheme(*scheme);
-    }
+    // litty always opens in its dark default theme, independent of the desktop
+    // color-scheme. The light theme and Terminal::set_theme remain available
+    // for a future settings layer.
 
     constexpr std::string_view latin = "JetBrains Mono";
     constexpr std::string_view cjk = "Noto Sans Mono CJK SC";
@@ -1754,11 +1731,6 @@ int LittyApp::run(const Options &options) {
         static_cast<std::uint32_t>(theme_.shadow_resize_border));
     (void)window_->set_transparent(true);
     (void)window_->set_background_blur(true);
-    if (auto watch = app_->watch_color_scheme(
-            [this](std::uint32_t scheme) { apply_color_scheme(scheme); });
-        watch.has_value()) {
-        color_scheme_watch_.emplace(std::move(*watch));
-    }
 
     lap_ = std::make_unique<Lap>();
     LapOps ops;
