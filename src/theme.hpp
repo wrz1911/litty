@@ -29,6 +29,8 @@ struct Theme {
     // Opacity used when the window is transparent and the compositor
     // advertises background blur; otherwise the background is drawn opaque.
     float background_alpha = 0.88f;
+    // Window corner radius used with the translucent background.
+    float corner_radius = 12.0f;
     Rgb foreground{215, 218, 224};
     Rgb cursor{143, 180, 255};
     Rgb selection{51, 65, 90};

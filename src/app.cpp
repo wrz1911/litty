@@ -206,12 +206,13 @@ void LittyApp::on_frame(Canvas &canvas) {
     }
     // Transparent background only when the compositor actually provides
     // background blur; without blur the window stays visually opaque.
+    const bool translucent = window_ && window_->background_blur_active();
     const float background_alpha =
-        (window_ && window_->background_blur_active())
-            ? theme_.background_alpha
-            : 1.0f;
-    if (!canvas.fill_rect(Rect{0.0f, 0.0f, size->width, size->height},
-                          to_color(theme_.background, background_alpha))) {
+        translucent ? theme_.background_alpha : 1.0f;
+    if (!canvas.fill_rect(
+            Rect{0.0f, 0.0f, size->width, size->height},
+            to_color(theme_.background, background_alpha),
+            translucent ? theme_.corner_radius : 0.0f)) {
         fail("could not fill the window background");
         return;
     }

@@ -147,6 +147,18 @@ std::string encode_base64(const std::uint8_t *data, std::size_t size) {
     return out;
 }
 
+std::string truncate_utf8(std::string_view text, std::size_t max_bytes) {
+    if (text.size() <= max_bytes) {
+        return std::string{text};
+    }
+    std::size_t length = max_bytes;
+    while (length > 0 &&
+           (static_cast<unsigned char>(text[length]) & 0xc0) == 0x80) {
+        --length;
+    }
+    return std::string{text.substr(0, length)};
+}
+
 } // namespace
 
 struct Lap::Impl {
@@ -183,6 +195,8 @@ struct Lap::Impl {
                                                       const char *node,
                                                       const char *action,
                                                       const char *args_json);
+    [[nodiscard]] libliui_result announce(std::string_view message,
+                                          bool assertive) const;
 };
 
 libliui_result LIBLIUI_CALL Lap::Impl::handle_input(void *userdata,
@@ -476,12 +490,41 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
         const bool is_run = command_name == "terminal.run";
         const bool is_write = command_name == "terminal.write";
         const bool is_status = command_name == "terminal.status";
-        if (!is_run && !is_write && !is_status) {
+        const bool is_announce = command_name == "terminal.announce";
+        if (!is_run && !is_write && !is_status && !is_announce) {
             return LIBLIUI_RESULT_UNSUPPORTED;
         }
         const auto args = nlohmann::json::parse(args_json);
         if (!args.is_object()) {
             return LIBLIUI_RESULT_INVALID_ARGUMENT;
+        }
+        if (is_announce) {
+            if (!args.contains("message") || !args["message"].is_string()) {
+                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            }
+            const std::string message = args["message"].get<std::string>();
+            if (message.empty() || message.size() > 4096) {
+                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            }
+            bool assertive = false;
+            if (args.contains("priority")) {
+                if (!args["priority"].is_string()) {
+                    return LIBLIUI_RESULT_INVALID_ARGUMENT;
+                }
+                const std::string priority =
+                    args["priority"].get<std::string>();
+                if (priority == "assertive") {
+                    assertive = true;
+                } else if (priority != "polite") {
+                    return LIBLIUI_RESULT_INVALID_ARGUMENT;
+                }
+            }
+            const libliui_result announced =
+                self->announce(message, assertive);
+            return emit_json_result(
+                out_result_json,
+                nlohmann::json{{"announced",
+                                announced == LIBLIUI_RESULT_OK}});
         }
         if (is_status) {
             if (!self->ops.status) {
@@ -528,6 +571,11 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
             std::string line = value;
             line.push_back('\r');
             self->ops.write_pty(line);
+            // Screen-reader users learn that an agent drove the PTY; polite
+            // announcements coalesce in the AT-SPI bridge's fixed window.
+            std::string announcement = "Agent ran: ";
+            announcement += value;
+            (void)self->announce(announcement, false);
             return emit_json_result(
                 out_result_json,
                 nlohmann::json{{"bytes", line.size()}, {"command", value}});
@@ -538,6 +586,31 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
     } catch (const std::exception &) {
         return LIBLIUI_RESULT_INVALID_ARGUMENT;
     }
+}
+
+libliui_result Lap::Impl::announce(std::string_view message,
+                                   bool assertive) const {
+    if (host == nullptr) {
+        return LIBLIUI_RESULT_INVALID_STATE;
+    }
+    const std::string text = truncate_utf8(message, 4000);
+    if (text.empty()) {
+        return LIBLIUI_RESULT_INVALID_ARGUMENT;
+    }
+    const std::uint32_t priority =
+        assertive ? LIBLIUI_AGENCY_ATSPI_ANNOUNCEMENT_ASSERTIVE
+                  : LIBLIUI_AGENCY_ATSPI_ANNOUNCEMENT_POLITE;
+    libliui_result announced = libliui_agency_host_announce(
+        host, kTerminalNode, text.data(),
+        static_cast<std::uint32_t>(text.size()), priority);
+    if (announced != LIBLIUI_RESULT_OK) {
+        // The terminal node may not be in a synced snapshot yet; the
+        // application root always exists.
+        announced = libliui_agency_host_announce(
+            host, nullptr, text.data(),
+            static_cast<std::uint32_t>(text.size()), priority);
+    }
+    return announced;
 }
 
 namespace {
@@ -880,11 +953,27 @@ bool Lap::start(std::string_view app_version, std::string_view socket_path,
         "mouse tracking, keyboard flags, cursor and title";
     status_command.arguments_json = kNoArgs;
     status_command.example_json = kNoArgs;
+    static constexpr char kAnnounceArgs[] =
+        "{\"type\":\"object\",\"properties\":{\"message\":"
+        "{\"type\":\"string\",\"description\":\"Text announced to screen "
+        "readers (at most 4096 bytes)\"},\"priority\":{\"type\":\"string\","
+        "\"enum\":[\"polite\",\"assertive\"]}},\"required\":[\"message\"]}";
+    libliui_agency_command_desc announce_command{};
+    announce_command.struct_size =
+        static_cast<std::uint32_t>(sizeof(announce_command));
+    announce_command.name = "terminal.announce";
+    announce_command.description =
+        "Announce a message to screen readers through the shared AT-SPI "
+        "projection (polite by default; assertive bypasses coalescing)";
+    announce_command.arguments_json = kAnnounceArgs;
+    announce_command.example_json = "{\"message\":\"Build finished\"}";
     if (libliui_agency_world_add_command(impl.world, &run) !=
             LIBLIUI_RESULT_OK ||
         libliui_agency_world_add_command(impl.world, &write) !=
             LIBLIUI_RESULT_OK ||
         libliui_agency_world_add_command(impl.world, &status_command) !=
+            LIBLIUI_RESULT_OK ||
+        libliui_agency_world_add_command(impl.world, &announce_command) !=
             LIBLIUI_RESULT_OK) {
         impl.error = "could not register the terminal commands";
         return false;

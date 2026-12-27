@@ -29,8 +29,8 @@
 - 选区与复制粘贴：鼠标拖选、双击选词、三击选行；Ctrl+Shift+C 复制、
   Ctrl+Shift+V 粘贴（按终端模式做 bracketed paste 编码）；选区高亮。
 - 默认外观：窗口透明 + 合成器背景模糊（支持时默认开启，背景不透明度 0.88；
-  合成器不支持模糊时保持不透明）；光标闪烁（DEC 模式 12，530ms，聚焦时闪烁，
-  按键输入重置）。
+  合成器不支持模糊时保持不透明；支持模糊时窗口背景为 12px 圆角）；
+  光标闪烁（DEC 模式 12，530ms，聚焦时闪烁，按键输入重置）。
 - IME（text-input-v3）：光标矩形随终端光标更新；preedit 在光标处带下划线显示，
   commit / delete_before / delete_after 写入 PTY；LAP `input.inject` 支持 text/ime
   事件（可在无真实输入法时驱动测试）。
@@ -39,10 +39,12 @@
   的 `type`/`start`/`end`/`to_point`）、`set_text_selection` 动作（caret/anchor
   为 UTF-8 字节偏移）、`input.inject` 键/指针/文本/IME 注入、
   `terminal.run`/`terminal.write` 直接 PTY 命令、`terminal.status`、
-  `render.snapshot`（仅 litty 自己窗口帧，bgra8）。
+  `terminal.announce`（polite/assertive 屏幕阅读器公告，Agent 执行
+  `terminal.run` 时自动 polite 播报）、`render.snapshot`（仅 litty 自己窗口帧，bgra8）。
 - AT-SPI：同一 World 自动投影（host `atspi_application_name = litty`），终端角色、
   文本、caret/anchor 选区、逐字符几何、Text 滚动（`ScrollSubstringTo`）经真实
-  AT-SPI 总线验证（只读终端不经 AT-SPI 修改选区）。
+  AT-SPI 总线验证（只读终端不经 AT-SPI 修改选区）；`Announcement` 信号经真实
+  AT-SPI 监听器验证（polite/assertive 与合并，公告不改变 World seq）。
 
 ## 已验证的兼容性
 
@@ -59,12 +61,15 @@
 - IME：`WAYLAND_DEBUG` 确认 `zwp_text_input_v3` enable 与 `set_cursor_rectangle`；
   LAP 注入 text/ime 验证 commit、preedit（窗口帧确认 `ni` 带下划线）、`你` 提交与
   delete_before；启用 IME 后键盘输入仍正常。
+- 外观与播报：窗口帧角点 alpha=0、内部 alpha=224（12px 圆角 + 0.88 不透明度）；
+  AT-SPI 监听器收到 `hello-announce`(polite)、`Agent ran: …`(polite) 与
+  `urgent`(assertive)，World seq 不变。
 - 验证方式：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI 客户端；
   窗口帧通过 LAP `render.snapshot` 获取，不依赖全屏截图。
 
 ## 尚未实现
 
-圆角/阴影/自绘装饰、
+圆角模糊区域、阴影/自绘装饰、
 Agent 独立 PTY 会话、运行期授权审批（当前为开发期 Grant）、
 渲染 PNG/性能验收等。
 

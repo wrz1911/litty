@@ -28,7 +28,7 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 | G8 | 窗口装饰绘制辅助 | P2 | 只有阴影边距 + 透明清屏，无内置装饰绘制 |
 | G9 | 高质量模糊 / backdrop 采样 | P2 | Layer blur 为 9×9 近似；Material 不读 backdrop |
 | G10 | 文本表面语义投影（World / AT-SPI） | P1 · libliui 侧已实现 | 已公开文本表面投影与 terminal 角色（libliui 381a826）；litty 已投影 terminal 节点并经 LAP 快照/真实 AT-SPI 验证；2026-12-27 修复只读 terminal 的 AT-SPI 文本滚动（libliui 7a5d7b6）；litty 已接入 scroll / set_text_selection 动作、terminal.status、选区高亮与复制粘贴；Orca 端到端与大文本性能待 litty |
-| G11 | 主动播报与变更合并（announce / text.changed） | P1 · libliui 侧已实现 | 已公开三层 announce 入口与固定窗口 polite 合并（libliui 36e38e2）；litty 尚未接入播报；Orca/LAP 端到端待验证 |
+| G11 | 主动播报与变更合并（announce / text.changed） | P1 · libliui 侧已实现 | 已公开三层 announce 入口与固定窗口 polite 合并（libliui 36e38e2）；litty 已接入 `terminal.announce`（polite/assertive）与 Agent 命令自动 polite 播报，真实 AT-SPI Announcement 事件验证且不改 World seq；Orca 真实朗读与高频发布控制待验证 |
 
 > **最大架构差异**：无障碍（AT-SPI）与 LAP 同源共 World；G10/G11 是把这项差异发挥出来
 > 并下沉到 libliui 的关键项。
@@ -196,9 +196,11 @@ light/heavy 单线框线字符与 U+2580–U+259F 全部 32 个块元素由几�
 无协议/能力时静默无效果并返回 OK；effect 对象随窗口销毁。本机 KWin 实测协议与
 capability 存在，`core.background_blur_wayland` 通过；WAYLAND_DEBUG 确认
 `set_blur_region` 区域，spectacle 截屏确认 Konsole 密集文本在窗口后明显模糊。
-**仍待**：litty 按自身背景不透明度决定是否请求（背景完全不透明时不请求）；
-圆角/自定义模糊区域（当前只支持整个内容矩形）；应用级视觉验收。下方保留原
-缺口记录作背景。
+**litty 应用情况（2026-12-27）**：litty 已按自身背景不透明度联动（仅在
+`background_blur_active()` 时以 0.88 绘制背景并启用 12px 圆角；
+WAYLAND_DEBUG 确认 `set_blur_region`，窗口帧验证 alpha=224 与角点透明）。
+**仍待**：圆角/自定义模糊区域（当前 blur region 仍为整个内容矩形）、应用级
+视觉观感验收。下方保留原缺口记录作背景。
 
 **现状**
 - 窗口支持透明清屏与预乘 alpha swapchain
@@ -407,8 +409,11 @@ World 适配器与宿主分别提供 `libliui_agency_atspi_announce` /
 公告不改变 World/World seq/LAP 事件；消息须为非空合法 UTF-8 且 ≤4096 字节。
 真实 AT-SPI 测试验证 50 条 polite + 1 条 assertive 只收到 2 条事件且最终消息不丢；
 `ui.a11y_announce_api`/`agency.atspi_api`/`agency_host.c_abi` 覆盖参数与旧描述符兼容。
-**仍待**：litty 中 Orca 真实朗读、LAP 订阅在终端高频输出下的发布频率控制（按帧发布
-World 文本节点，而非逐字 set_node）、大文本性能验收。下方保留原缺口记录作背景。
+**litty 应用情况（2026-12-27）**：litty 通过 `terminal.announce`（polite/assertive）
+与 Agent `terminal.run` 的自动 polite 播报接入；真实 AT-SPI 监听器验证公告事件、
+politeness 且不改 World seq。**仍待**：Orca 真实朗读、LAP 订阅在终端高频输出下的
+发布频率控制（按帧发布 World 文本节点，而非逐字 set_node）、大文本性能验收。
+下方保留原缺口记录作背景。
 
 **现状**
 - LAP 已有 `observe.subscribe` 与事件类型（含 `text.changed`，按 `seq` 排序）
@@ -486,8 +491,9 @@ World 文本节点，而非逐字 set_node）、大文本性能验收。下方�
 4. **G10/G11 文本表面语义投影与播报/变更合并** —— 两者的 libliui 侧均已实现
    （G10：libliui 381a826；G11：libliui 36e38e2）；litty 已用 G10 投影 terminal
    节点并经 LAP 与真实 AT-SPI 验证（含 Agent 直接 PTY 接口的输入/输出投影）；
-   选区/滚动 World 动作、复制粘贴与 AT-SPI 选区读取已接入；G11 尚未接入；
-   Orca 端到端、LAP 高频发布控制与大文本性能验收待 litty。
+   选区/滚动 World 动作、复制粘贴与 AT-SPI 选区读取已接入；G11 已接入
+   `terminal.announce` 与 Agent 命令播报；Orca 端到端、LAP 高频发布控制与
+   大文本性能验收待 litty。
 5. **G4 背景模糊协议** —— libliui 侧已实现（libliui 22793b4）；litty 已做透明与
    默认不透明度联动（2026-12-27，KWin 协议请求与窗口帧 alpha 验证）；圆角区域待做。
 6. **G5 装饰/合成粗斜** —— libliui 侧已实现（libliui 0fec614）；litty 已完成
