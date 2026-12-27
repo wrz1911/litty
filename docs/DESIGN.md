@@ -217,8 +217,9 @@ LAP 即 libliui Agency Protocol。
      已完成（litty 按帧发布 World；libliui 0b259af 有界事件日志 8 MiB/32768 条、
      回放基线、`events.dropped` 订阅缺口与 replay `truncated/oldest_seq`）。
   7. 次级项：跟随系统深浅色（G6 已完成：libliui bc7cd1a 的 color-scheme 读取/
-     监听 API；litty 2026-12-28 接入浅色主题与运行期切换）、字体栅格化策略、
-     窗口装饰绘制辅助、高质量模糊/backdrop 采样（P2）。
+     监听 API；litty 2026-12-28 接入浅色主题与运行期切换）；字体栅格化 G7 维持
+     现状（按需）、窗口装饰 G8 由 litty 自绘满足（不做通用辅助）、高质量模糊/
+     backdrop G9 不做（终端仅用 G4 合成器模糊）。
 - **设置属于应用层且是后期能力**，不放进 libliui 框架；初期不实现配置层，默认值必须完整可用。
 - **造一张静态视觉样张**：用 libliui Canvas 画一屏模拟终端文本作为视觉规格与回归基准。
 

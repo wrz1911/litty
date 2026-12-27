@@ -149,6 +149,19 @@
 - 验证方式：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI 客户端；
   窗口帧通过 LAP `render.snapshot` 获取，不依赖全屏截图。
 
+## 验收状态（2026-12-28）
+
+- libliui 基础缺口：v1 所需的 G1–G6、G10、G11 已补齐并验证；G7（字体栅格化）
+  维持现状、G9（高质量模糊/backdrop）不做，均为按需项；G8（窗口装饰）由 litty
+  用现有 Canvas 自绘满足（详见 [docs/LIBLIUI-GAPS.md](docs/LIBLIUI-GAPS.md)）。
+- 终端 v1（DESIGN）：Wayland/Vulkan 窗口、默认字体与深浅主题、持久 PTY、格子渲染、
+  选区/复制粘贴、滚轮回滚、IME、resize/标题/光标、CSD 自绘顶栏与阴影、默认背景
+  模糊与圆角、LAP + AT-SPI 同源 World、Agent 直接 PTY 与独立标签、Orca 端到端朗读、
+  运行期授权审批均已在真实 KDE/KWin 会话验证；长跑与事件日志内存有界（见
+  [docs/PERFORMANCE.md](docs/PERFORMANCE.md)）。
+- 跨出 v1 范围额外完成：多标签页、Agent 独立 PTY 会话（`terminal.session.open`）、
+  Orca 朗读与系统深浅色跟随。后期项见下。
+
 ## 尚未实现
 
 设置/配置层（后期）、DSH/Node LAP 客户端（后期）等。

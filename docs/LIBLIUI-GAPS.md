@@ -1,10 +1,11 @@
 # libliui 缺口清单（litty 终端视角）
 
-状态：**详细缺口清单** · 2026-12-27
+状态：**详细缺口清单** · 2026-12-27（2026-12-28 更新验收状态）
 依据：对 libliui 当前工作树与本机环境（Arch / KDE Plasma / KWin 6.8.4 /
 wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
-注意：当前无真实 Wayland 会话，**协议与视觉行为尚未在 KWin 实测**；
-本文不是实现计划：缺口是为终端需要而列的，是否补、何时补仍待讨论。
+注意：早期「无真实 Wayland 会话」的说明已过时；窗口、模糊、主题、Orca 与 LAP
+等已在真实 KDE/KWin 会话验证（见 litty README/DESIGN/PERFORMANCE/A11Y-ORCA）。
+本文不是实现计划：缺口是为终端需要而列的，是否补、何时补以各条状态为准。
 文中 API 草图只是讨论用，不是 ABI 提案。
 
 优先级定义：
@@ -24,14 +25,18 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 | G4 | 合成器背景模糊协议 | P1 · libliui 侧已实现 | 已接入 `ext-background-effect-v1`，KWin 实测可见模糊（libliui 22793b4）；litty 已联动（窗口透明、默认背景不透明度 0.88、能力可用才生效，2026-12-27）；圆角模糊区域已实现（libliui 821e809 `set_background_blur_radius`，2r+1 矩形近似；litty 12px/最大化等为 0；WAYLAND_DEBUG 验证 25 个矩形，2026-12-28） |
 | G5 | 文字装饰多风格与合成粗斜体 | P1 · libliui 侧已实现 | 多风格下划线 + 缺字面合成粗斜（libliui 0fec614）；litty 已映射 SGR 4:0–4:5 与粗/斜（缺面合成）并通过窗口帧验证（2026-12-27） |
 | G6 | 跟随系统深浅色（portal color-scheme） | P2 · 已完成 | libliui bc7cd1a：读取并监听 `org.freedesktop.appearance` 的 `color-scheme`（0/1/2），公开 `libliui_core_color_scheme_read` / `libliui_core_application_watch_color_scheme`（C++ `Application::read_color_scheme` / `watch_color_scheme`）；假 portal（ReadOne 与旧 Read 回退、回调内取消）与真实 KDE portal 读取验证；litty 已接入（2026-12-28）：启动读取 + 运行期监听，2=浅色/0/1 或无 portal=深色默认，浅色主题与 `Terminal::set_theme`，真实 KDE portal 浅色启动、私有总线假 portal 浅→深→浅、无 portal 回退深色与 LAP 回归已验证 |
-| G7 | 字体栅格化策略 | P2 | 固定灰度 + 1/4px 子像素；有 1–4× 超采样 |
-| G8 | 窗口装饰绘制辅助 | P2 | 只有阴影边距 + 透明清屏，无内置装饰绘制；2026-12-28 litty 用现有 Canvas `draw_shadow_cutout` 在 CSD margin（24px，resize band 16px）绘制圆角软阴影（blur 14/黑 0.40），最大化/平铺/全屏时边距与阴影消失；libliui 侧仍无内置装饰绘制 |
-| G9 | 高质量模糊 / backdrop 采样 | P2 | Layer blur 为 9×9 近似；Material 不读 backdrop |
+| G7 | 字体栅格化策略 | P2 · 维持现状（按需） | 灰度渲染（`FT_LOAD_TARGET_LIGHT`/`FT_RENDER_MODE_LIGHT`）+ 1/4px 水平子像素 + 1–4× 超采样；未加 gamma/stem darkening/LCD 子像素策略；当前 1.5× scale 下窗口帧清晰度与字体度量检查通过，无参考样张要求 |
+| G8 | 窗口装饰绘制辅助 | P2 · 应用层满足（不做通用辅助） | 无内置装饰组件；litty 用现有 Canvas 自绘顶栏/tab/阴影（`draw_shadow_cutout` 在 CSD margin 24px、resize band 16px 绘制圆角软阴影 blur 14/黑 0.40，最大化/平铺/全屏时消失）；libliui 保持不扩通用窗口框架 |
+| G9 | 高质量模糊 / backdrop 采样 | P2 · 不做（按需关闭） | Layer blur 为 9×9 近似、Material 不读 backdrop（C1 决定）；终端只使用 G4 合成器背景模糊，不做应用内玻璃卡片，不扩大 Material 边界 |
 | G10 | 文本表面语义投影（World / AT-SPI） | P1 · libliui 侧已实现 | 已公开文本表面投影与 terminal 角色（libliui 381a826）；litty 已投影 terminal 节点并经 LAP 快照/真实 AT-SPI 验证；2026-12-27 修复只读 terminal 的 AT-SPI 文本滚动（libliui 7a5d7b6）；World 动作参数自描述 action_details 已加入（libliui f41f7d4），litty 为 scroll / set_text_selection 带 schema 与示例；litty 已接入两动作、terminal.status、选区高亮与复制粘贴；Orca 端到端已通过（2026-12-28，window 补 active 状态；litty docs/A11Y-ORCA.md），大文本性能见 litty docs/PERFORMANCE.md |
 | G11 | 主动播报与变更合并（announce / text.changed） | P1 · 已完成 | 已公开三层 announce 入口与固定窗口 polite 合并（libliui 36e38e2）；litty 已接入 `terminal.announce`（polite/assertive）与 Agent 命令自动 polite 播报，真实 AT-SPI Announcement 事件验证且不改 World seq；Orca 真实朗读已通过（2026-12-28，Orca 51.2 debug SPEECH OUTPUT + speech-dispatcher；litty docs/A11Y-ORCA.md）；高频发布控制已完成：litty 按帧发布 World，libliui 0b259af 有界事件日志（8 MiB/32768 条，旧事件折叠进回放基线）、`events.dropped` 订阅缺口与 replay `truncated/oldest_seq`，内存回归 30,000 次 8 KiB 节点更新 RSS 稳定约 14.4 MiB |
 
 > **最大架构差异**：无障碍（AT-SPI）与 LAP 同源共 World；G10/G11 是把这项差异发挥出来
 > 并下沉到 libliui 的关键项。
+
+**验收状态（2026-12-28）**：v1 需要的缺口已补齐（G1–G6、G10、G11，见各行/上文）；
+G7 维持现状、G8 由 litty 自绘满足、G9 不做，均为按需项。应用层设置/配置层与
+DSH/Node LAP 客户端为后期项，不属于本次目标。
 
 ---
 
@@ -206,7 +211,9 @@ inset，半径 clamp 到 `min(w,h)/2`）近似圆角区域，半径变化触发�
 applied 半径归零。litty 每帧按 `window_corner_radius()`（激活模糊且非最大化/平铺/
 全屏时 12px，否则 0）设置；WAYLAND_DEBUG 验证 `set_blur_region` 使用 25 个矩形
 （上下条带 + 中间整宽），窗口帧角点 alpha 仍为 0。
-**仍待**：应用级视觉观感验收（合成器模糊的实际观感）。下方保留原缺口记录作背景。
+**应用级视觉观感（2026-12-28）**：litty 在 KWin 下已用窗口帧/截图验证默认、
+浅色与深色主题下的背景模糊与圆角效果；不同合成器未逐一验证。下方保留原缺口
+记录作背景。
 
 **现状**
 - 窗口支持透明清屏与预乘 alpha swapchain
@@ -315,6 +322,12 @@ CJK 合成元数据）、`core.canvas_core_offscreen`（五种下划线图案像
 
 ## G7. 字体栅格化策略 —— P2
 
+**状态（2026-12-28）**：维持现状（按需）。当前使用灰度渲染
+（`FT_LOAD_TARGET_LIGHT`/`FT_RENDER_MODE_LIGHT`）+ 1/4px 水平子像素 + 1–4× 超采样；
+未增加 gamma、stem darkening、LCD 子像素等策略。litty 在 1.5× scale 下窗口帧
+文本清晰、格线与度量一致；没有参考样张的明确要求，v1 不将其作为阻塞缺口，
+后续按需另开调校。
+
 **现状**
 - 灰度抗锯齿 `FT_RENDER_MODE_LIGHT`；水平 1/4 像素子像素定位
   （[atlas.cpp](/home/wrz/jing/libliui/src/core/detail/text/atlas.cpp:198)）；
@@ -335,6 +348,10 @@ CJK 合成元数据）、`core.canvas_core_offscreen`（五种下划线图案像
 
 ## G8. 窗口装饰绘制辅助 —— P2
 
+**状态（2026-12-28）**：应用层满足。窗口形态已定为 CSD 自绘顶栏（tab + 窗口控制）
+与底栏；litty 已用现有 Canvas 自绘圆角、阴影（`draw_shadow_cutout`）、顶栏/tab 等，
+libliui 不新增通用标题栏/装饰绘制组件，避免把终端窗口框架下沉进核心。
+
 **现状**
 - 有 `set_shadow(margin, resize_border)`（[window.h](/home/wrz/jing/libliui/include/libliui/core/window.h:497)）
   与透明清屏；CSD 模式走 `xdg-decoration`。
@@ -350,6 +367,10 @@ CJK 合成元数据）、`core.canvas_core_offscreen`（五种下划线图案像
 ---
 
 ## G9. 高质量模糊 / backdrop 采样 —— P2（按需）
+
+**状态（2026-12-28）**：不做（按需关闭）。终端背景模糊走 G4 合成器路径（已在
+KWin 实测），当前不做应用内玻璃卡片/backdrop 采样；Material 不读其他 Layer 的
+C1 边界保持不变。
 
 **现状**
 - Layer blur 是 9×9 2D 近似（[CANVAS-CONTRACT.md](/home/wrz/jing/libliui/docs/CANVAS-CONTRACT.md:80)），
@@ -503,7 +524,8 @@ litty docs/PERFORMANCE.md。
 **下沉进 libliui（其他应用也受益）**
 - G1 事件源、G2 持久 PTY（`libliui_unix`）、G3 网格文本渲染与度量（Canvas/text）、
   G4 合成器背景模糊（window）、G5 装饰/合成粗斜（text）、G10 文本表面语义投影、
-  G11 播报/变更合并（agency/atspi）；G6–G9 视需要。
+  G11 播报/变更合并（agency/atspi）；G6 已补齐；G7 维持现状、G8 由 litty 自绘满足、
+  G9 不做（见各行状态）。
 
 **留在终端应用/领域层（不污染框架）**
 - VT 封装与终端屏幕模型、主题/ANSI 调色板默认值、设置/配置解析与默认值表（后期）、
@@ -533,14 +555,20 @@ litty docs/PERFORMANCE.md。
    SGR 映射与窗口帧验证（2026-12-27）。**G6 color-scheme** libliui 侧已实现
    （libliui bc7cd1a，公开读取/监听 API），litty 已接入（2026-12-28，浅色主题与
    运行期切换验证）。
-7. **G7–G9** —— 按样张与实际需要决定。
+7. **G7–G9** —— G7 维持现状（按需）；G8 由 litty 自绘满足；G9 不做（终端仅用
+   G4 合成器模糊，不做玻璃卡片）。
 
-## 待验证（真实 KWin 会话）
+## 进一步验证项（非 v1 阻塞，2026-12-28 状态）
 
-- G4 背景模糊在 KWin 6.8.4 的实际观感与能力检测。
-- G3 在分数缩放（1.25/1.5）下的文本清晰度与格线对齐。
-- 中文 IME 预编辑在终端光标位置的表现。
-- （应用层）长跑内存、`render.snapshot` 视觉回归的稳定性。
+- G4：KWin 6.8.4 实测可见模糊与能力检测通过（libliui 22793b4；圆角模糊区域
+  libliui 821e809、WAYLAND_DEBUG 25 个矩形）；不同合成器的观感未逐一验证。
+- G3：litty 在 1.5× scale 下窗口帧的文本清晰度与格线对齐通过；1.25× 专项对比未做；
+  字体度量不变由文本/布局测试覆盖。
+- 中文 IME 预编辑：LAP text/ime 注入与窗口帧下划线验证（2026-12-27）；真实物理
+  输入法端到端未测。
+- 应用层长跑：30s/阶段长跑、World 事件日志内存回归（30,000 次 8 KiB 更新稳定约
+  14.4 MiB）、主题与 Orca 抓帧验证通过；小时级、帧调度抖动、多客户端并发未覆盖；
+  `render.snapshot` 首个抓帧可能滞后一帧（已在文档记录）。
 
 ---
 
