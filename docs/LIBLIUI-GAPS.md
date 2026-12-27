@@ -20,7 +20,7 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 |---|---|---|---|
 | G1 | 公开事件源（fd watch + 定时器） | P0 · 已实现 | 已公开 `application_watch_fd` / `add_timer` / `event_source_cancel`（libliui e3a6a4b） |
 | G2 | 持久 PTY 会话形态 | P0 · 已实现 | 已公开 `libliui_unix_pty_session_*` 与 `PtySession`（libliui 6f17712） |
-| G3 | 逐格文本渲染入口与逐字形度量 | P0 · 核心已实现 | 已公开 `draw_text_cells`；过程绘制框线/块字符待后续（libliui 33c503c） |
+| G3 | 逐格文本渲染入口与逐字形度量 | P0 · 已实现 | 已公开 `draw_text_cells` 与过程绘制框线/块字符（libliui 33c503c、408c1f0） |
 | G4 | 合成器背景模糊协议 | P1 | 只有透明清屏，无 `ext-background-effect-v1` |
 | G5 | 文字装饰多风格与合成粗斜体 | P1 | 只有单线装饰；斜体不做合成 |
 | G6 | 跟随系统深浅色（portal color-scheme） | P2 | 只读 reduced-motion / contrast |
@@ -126,7 +126,7 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 
 ---
 
-## G3. 逐格文本渲染入口与逐字形度量 —— P0（核心已实现）
+## G3. 逐格文本渲染入口与逐字形度量 —— P0（已实现）
 
 **状态（2026-12-27）**：已在 libliui 提交 `33c503c` 补齐核心：`libliui_core_text_cell`、
 `libliui_core_canvas_draw_text_cells` 与 C++ `core::TextCell` / `draw_text_cells`。
@@ -134,7 +134,9 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 下划线/删除线/上划线覆盖整 span；复用现有 shaping/atlas 与 Canvas 变换、裁剪、透明度、
 图层；度量继续用 `measure_text` / `text_metrics`。定向测试 `core.cpp_application`、
 `core.canvas_core_offscreen`（本机 Wayland 会话像素：字形落格、下划线跨 span）、ABI 符号/头/
-库存/LLM 索引通过。**尚未实现**：过程绘制 box-drawing / block 字符（后续子项）。
+库存/LLM 索引通过。过程绘制已在 `408c1f0` 补齐：U+2500–U+257F 的 80 个
+light/heavy 单线框线字符与 U+2580–U+259F 全部 32 个块元素由几何绘制；双线、虚线、
+圆弧和对角线回退字体字形。离屏像素测试验证框线跨 cell、块元素落格。
 下方保留原缺口记录作背景。
 
 **现状**
@@ -166,7 +168,8 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 - **B. 在 libliui 内核里做终端专用渲染路径**（复用现有 atlas/管线），应用只喂
   终端核心的 cell 帧。改动更集中，但要防框架被终端需求塑形。
 - **过程绘制 box-drawing / block 字符**：由网格渲染层按几何绘制（不依赖回退字体），
-  保证像素级对齐（来自竞品调研，建议并入网格渲染设计）。
+  保证像素级对齐（来自竞品调研，建议并入网格渲染设计）。**已实现**（libliui 408c1f0）
+  覆盖 light/heavy 单线框线与全部块元素；双线/虚线/圆弧/对角线回退字体。
 
 **需要一起明确的度量**
 - 代表字形的 advance（确定 cell 宽）、字体 ascent/descent（已有）、
@@ -416,7 +419,7 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 
 1. **G1 事件源** —— 已实现（libliui e3a6a4b）；解锁 PTY 与动画的原生接线。
 2. **G2 持久 PTY 会话** —— 已实现（libliui 6f17712）。
-3. **G3 逐格文本渲染与度量** —— 已实现核心（libliui 33c503c）；过程绘制框线/块字符待后续；
+3. **G3 逐格文本渲染与度量** —— 已实现（libliui 33c503c、408c1f0，含过程绘制框线/块字符）；
    **G10/G11 的投影设计应与 G3 一起确定**。
 4. **G10/G11 文本表面语义投影与播报/变更合并** —— 最大化架构差异（差异化上优先级最高，
    实现上依赖 G3 的几何映射）。
