@@ -47,6 +47,8 @@ using libliui::core::KeyEvent;
 using libliui::core::PasteEvent;
 using libliui::core::PointerEvent;
 using libliui::core::Rect;
+using libliui::core::TextInputEvent;
+using libliui::core::TextInputState;
 using libliui::core::TextStyle;
 using libliui::core::Window;
 using libliui::native::PtySession;
@@ -90,6 +92,7 @@ private:
     void on_key(const KeyEvent &event);
     void on_pointer(const PointerEvent &event);
     void on_paste(const PasteEvent &event);
+    void on_text_input(const TextInputEvent &event);
     void on_blink_timer();
     void copy_selection();
     void request_paste();
@@ -158,6 +161,8 @@ private:
     bool selecting_ = false;
     std::uint16_t select_anchor_row_ = 0;
     std::uint16_t select_anchor_col_ = 0;
+    std::string preedit_;
+    std::int32_t preedit_cursor_ = -1;
     std::string last_title_;
 };
 
@@ -273,6 +278,25 @@ void LittyApp::on_frame(Canvas &canvas) {
     cursor_blinking_ = snap.cursor.blinking;
     if (!cursor_blinking_) {
         blink_phase_ = true;
+    }
+    // Keep the IME caret rectangle on the terminal cursor cell.
+    if (window_) {
+        const std::uint16_t cursor_column =
+            cols_ > 0 && snap.cursor.column >= cols_ ? cols_ - 1
+                                                     : snap.cursor.column;
+        const std::uint16_t cursor_row =
+            rows_ > 0 && snap.cursor.row >= rows_ ? rows_ - 1
+                                                  : snap.cursor.row;
+        TextInputState state{};
+        state.enabled = true;
+        state.x = static_cast<std::int32_t>(
+            std::lround(origin_x_ + cursor_column * cell_width_));
+        state.y = static_cast<std::int32_t>(
+            std::lround(origin_y_ + cursor_row * cell_height_));
+        state.w = static_cast<std::int32_t>(std::lround(
+            cell_width_ * (snap.cursor.wide_tail ? 2.0f : 1.0f)));
+        state.h = static_cast<std::int32_t>(std::lround(cell_height_));
+        (void)window_->set_text_input(state);
     }
     render(canvas, snap);
     update_title();
@@ -490,6 +514,30 @@ void LittyApp::on_paste(const PasteEvent &event) {
         return;
     }
     if (terminal_->paste(event.text) && window_) {
+        (void)window_->request_frame();
+    }
+}
+
+void LittyApp::on_text_input(const TextInputEvent &event) {
+    if (terminal_ == nullptr) {
+        return;
+    }
+    const std::uint32_t delete_before =
+        std::min<std::uint32_t>(event.delete_before, 4096);
+    const std::uint32_t delete_after =
+        std::min<std::uint32_t>(event.delete_after, 4096);
+    if (delete_before > 0) {
+        queue_pty_write(std::string(delete_before, '\x7f'));
+    }
+    for (std::uint32_t i = 0; i < delete_after; ++i) {
+        queue_pty_write("\x1b[3~");
+    }
+    if (!event.commit.empty()) {
+        queue_pty_write(event.commit);
+    }
+    preedit_.assign(event.preedit);
+    preedit_cursor_ = event.preedit_cursor;
+    if (window_) {
         (void)window_->request_frame();
     }
 }
@@ -820,6 +868,32 @@ void LittyApp::render(Canvas &canvas, const Snapshot &snap) {
         (void)libliui::core::draw_text_cells(canvas, origin_x_, origin_y_,
                                              cell_width_, cell_height_, cells);
     }
+
+    // IME pre-edit overlay: drawn at the terminal cursor with an underline.
+    if (!preedit_.empty() && cursor.in_viewport) {
+        TextStyle style{};
+        style.size = theme_.font_size;
+        style.line_height = theme_.line_height;
+        style.color = to_color(theme_.foreground);
+        style.underline = true;
+        style.underline_style = LIBLIUI_TEXT_UNDERLINE_SINGLE;
+        style.decoration_color = to_color(theme_.cursor);
+        const auto advance = canvas.measure_text(preedit_, style);
+        const auto metrics = canvas.text_metrics(style);
+        if (advance && metrics) {
+            const float x = origin_x_ + cursor_start * cell_width_;
+            const float top = origin_y_ + cursor.row * cell_height_;
+            const float width = std::min(
+                *advance + 2.0f,
+                std::max(cell_width_, origin_x_ + snap.cols * cell_width_ - x));
+            (void)canvas.fill_rect(Rect{x, top, width, cell_height_},
+                                   to_color(theme_.background));
+            const float baseline = top + cell_height_ -
+                                   (cell_height_ - metrics->line_height) * 0.5f -
+                                   metrics->descent;
+            (void)canvas.draw_text(x, baseline, preedit_, style);
+        }
+    }
 }
 
 int LittyApp::run(const Options &options) {
@@ -854,9 +928,16 @@ int LittyApp::run(const Options &options) {
         on_pointer(event);
     };
     callbacks.paste = [this](const PasteEvent &event) { on_paste(event); };
+    callbacks.text_input = [this](const TextInputEvent &event) {
+        on_text_input(event);
+    };
     callbacks.focus = [this](bool focused) {
         focused_ = focused;
         blink_phase_ = true;
+        if (!focused) {
+            preedit_.clear();
+            preedit_cursor_ = -1;
+        }
         if (window_) {
             (void)window_->request_frame();
         }

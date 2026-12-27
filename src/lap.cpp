@@ -257,8 +257,36 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_input(void *userdata,
             }
             return LIBLIUI_RESULT_OK;
         }
+        if (type == "text" || type == "ime") {
+            if (self->window == nullptr) {
+                return LIBLIUI_RESULT_INVALID_STATE;
+            }
+            const std::string fallback =
+                type == "text" ? event.value("text", std::string{})
+                               : std::string{};
+            const std::string commit =
+                event.value("commit", fallback);
+            const std::string preedit =
+                event.value("preedit", std::string{});
+            libliui::core::TextInputEvent text{};
+            text.commit = commit;
+            text.preedit = preedit;
+            text.preedit_cursor = event.value("preedit_cursor", -1);
+            text.preedit_cursor_end = event.value("preedit_cursor_end", -1);
+            text.delete_before = static_cast<std::uint32_t>(
+                std::clamp<std::int64_t>(
+                    event.value("delete_before", 0), 0, 100000));
+            text.delete_after = static_cast<std::uint32_t>(
+                std::clamp<std::int64_t>(
+                    event.value("delete_after", 0), 0, 100000));
+            const auto injected = self->window->inject_text_input(text);
+            if (!injected) {
+                return injected.error().code;
+            }
+            return LIBLIUI_RESULT_OK;
+        }
         if (type != "key") {
-            // Text and IME injection are not wired yet.
+            // Other event types (touch, etc.) are not wired yet.
             return LIBLIUI_RESULT_UNSUPPORTED;
         }
         const std::string phase = event.value("phase", std::string{"press"});

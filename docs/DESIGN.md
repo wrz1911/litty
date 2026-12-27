@@ -257,9 +257,12 @@ LAP 即 libliui Agency Protocol。
   动作与 World caret/anchor、AT-SPI 选区读取同源。
 - **默认外观**：窗口透明 + 合成器背景模糊（支持时默认开启、背景不透明度 0.88；
   不支持模糊时保持不透明）；光标闪烁（DEC 模式 12，530ms，聚焦时闪烁，输入重置）。
+- **IME**：text-input-v3 光标矩形跟随终端光标；preedit 在光标处带下划线显示；
+  commit/delete_before/delete_after 写入 PTY；LAP `input.inject` 的 text/ime 可驱动
+  同一路径。
 - **LAP World 与 Agent PTY 接口**：`--agency SOCKET`；`litty.window` + `litty.terminal`
   （role=terminal，value/text.rects/caret/anchor 来自 `libliui_agency_text_surface_*`）；
-  `terminal.run` / `terminal.write` 直接写 PTY；`input.inject` 键注入；
+  `terminal.run` / `terminal.write` 直接写 PTY；`input.inject` 键/指针/文本/IME 注入；
   `scroll` / `set_text_selection` World 动作；`terminal.status`（滚动条/光标/
   活动屏幕/键盘模式）；
   `render.snapshot`（仅本窗口帧，bgra8/artifact）。
@@ -270,12 +273,12 @@ LAP 即 libliui Agency Protocol。
   Tab 补全、上箭头历史、Ctrl+C、标题随前台命令变化；LAP 驱动完整回路；
   滚动深度/滚轮步长/AT-SPI 滚动方向验证；选区（World/AT-SPI/高亮/鼠标/双击）与
   Ctrl+Shift+C/V 剪贴板粘贴验证；透明+模糊协议请求、窗口帧背景 alpha 与光标闪烁
-  帧差分验证。
+  帧差分验证；`zwp_text_input_v3` 启用/光标矩形协议与 IME commit/preedit/删除验证。
 - **验证手段**：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI
   客户端；渲染验证用 LAP `render.snapshot` 取本窗口帧，无需全屏截图。
 - **独有差异点（当前市面终端不具备）**：Agent 直接操作 PTY（非键鼠模拟），且其输入
   回显与输出与人类输入共享同一屏幕、同一 World、同一 AT-SPI 投影。
-- **尚未实现**：IME、圆角/阴影/自绘装饰、G11 播报接入、Agent 独立 PTY
+- **尚未实现**：圆角/阴影/自绘装饰、G11 播报接入、Agent 独立 PTY
   会话、运行期授权审批（当前开发期静态 Grant）、PNG 渲染与性能验收。
 
 ---

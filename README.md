@@ -31,10 +31,13 @@
 - 默认外观：窗口透明 + 合成器背景模糊（支持时默认开启，背景不透明度 0.88；
   合成器不支持模糊时保持不透明）；光标闪烁（DEC 模式 12，530ms，聚焦时闪烁，
   按键输入重置）。
+- IME（text-input-v3）：光标矩形随终端光标更新；preedit 在光标处带下划线显示，
+  commit / delete_before / delete_after 写入 PTY；LAP `input.inject` 支持 text/ime
+  事件（可在无真实输入法时驱动测试）。
 - LAP（`--agency SOCKET`）：`litty.window` + `litty.terminal`（role=terminal，value/
   text.rects/caret/anchor）、`scroll` 动作（`delta`/`to`/`row` 以及 AT-SPI
   的 `type`/`start`/`end`/`to_point`）、`set_text_selection` 动作（caret/anchor
-  为 UTF-8 字节偏移）、`input.inject` 键/指针注入、
+  为 UTF-8 字节偏移）、`input.inject` 键/指针/文本/IME 注入、
   `terminal.run`/`terminal.write` 直接 PTY 命令、`terminal.status`、
   `render.snapshot`（仅 litty 自己窗口帧，bgra8）。
 - AT-SPI：同一 World 自动投影（host `atspi_application_name = litty`），终端角色、
@@ -51,12 +54,15 @@
   Ctrl+Shift+C/V（配合 `wl-copy` 粘贴验证）。
 - 默认外观：`WAYLAND_DEBUG` 确认 `get_background_effect`/`set_blur_region` 请求，
   窗口帧背景 alpha=224（0.88）；开启/关闭 DEC 模式 12 的闪烁帧差分验证。
+- IME：`WAYLAND_DEBUG` 确认 `zwp_text_input_v3` enable 与 `set_cursor_rectangle`；
+  LAP 注入 text/ime 验证 commit、preedit（窗口帧确认 `ni` 带下划线）、`你` 提交与
+  delete_before；启用 IME 后键盘输入仍正常。
 - 验证方式：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI 客户端；
   窗口帧通过 LAP `render.snapshot` 获取，不依赖全屏截图。
 
 ## 尚未实现
 
-IME、圆角/阴影/自绘装饰、
+圆角/阴影/自绘装饰、
 Agent 独立 PTY 会话、运行期授权审批（当前为开发期 Grant）、
 渲染 PNG/性能验收等。
 
