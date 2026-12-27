@@ -21,7 +21,7 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 | G1 | 公开事件源（fd watch + 定时器） | P0 · 已实现 | 已公开 `application_watch_fd` / `add_timer` / `event_source_cancel`（libliui e3a6a4b） |
 | G2 | 持久 PTY 会话形态 | P0 · 已实现 | 已公开 `libliui_unix_pty_session_*` 与 `PtySession`（libliui 6f17712） |
 | G3 | 逐格文本渲染入口与逐字形度量 | P0 · 已实现 | 已公开 `draw_text_cells` 与过程绘制框线/块字符（libliui 33c503c、408c1f0） |
-| G4 | 合成器背景模糊协议 | P1 | 只有透明清屏，无 `ext-background-effect-v1` |
+| G4 | 合成器背景模糊协议 | P1 · libliui 侧已实现 | 已接入 `ext-background-effect-v1`，KWin 实测可见模糊（libliui 22793b4）；应用层不透明度联动待 litty |
 | G5 | 文字装饰多风格与合成粗斜体 | P1 | 只有单线装饰；斜体不做合成 |
 | G6 | 跟随系统深浅色（portal color-scheme） | P2 | 只读 reduced-motion / contrast |
 | G7 | 字体栅格化策略 | P2 | 固定灰度 + 1/4px 子像素；有 1–4× 超采样 |
@@ -184,7 +184,21 @@ light/heavy 单线框线字符与 U+2580–U+259F 全部 32 个块元素由几�
 
 ---
 
-## G4. 合成器背景模糊协议 —— P1
+## G4. 合成器背景模糊协议 —— P1（libliui 侧已实现）
+
+**状态（2026-12-27）**：已在 libliui 提交 `22793b4` 补齐 libliui 侧：绑定 staging
+`ext-background-effect-v1`，`Display` 读取 blur capability 并在能力变化时触发
+重绘；窗口提供 `Window::set_background_blur(bool)` /
+`background_blur_active()`（C：`libliui_core_window_set_background_blur` /
+`libliui_core_window_background_blur_active`）。模糊区域为窗口内容
+`(margin, margin, width, height)`（不含 CSD 阴影边距），随 resize/maximize/restore
+重发；仅在窗口调用 `set_transparent(true)` 且合成器声明 blur capability 时生效；
+无协议/能力时静默无效果并返回 OK；effect 对象随窗口销毁。本机 KWin 实测协议与
+capability 存在，`core.background_blur_wayland` 通过；WAYLAND_DEBUG 确认
+`set_blur_region` 区域，spectacle 截屏确认 Konsole 密集文本在窗口后明显模糊。
+**仍待**：litty 按自身背景不透明度决定是否请求（背景完全不透明时不请求）；
+圆角/自定义模糊区域（当前只支持整个内容矩形）；应用级视觉验收。下方保留原
+缺口记录作背景。
 
 **现状**
 - 窗口支持透明清屏与预乘 alpha swapchain
@@ -203,9 +217,12 @@ light/heavy 单线框线字符与 U+2580–U+259F 全部 32 个块元素由几�
 **建议**
 - 绑定 `ext_background_effect_manager_v1`，读取 blur capability；
   每个 toplevel 表面创建 effect 对象，设置模糊区域（整窗或圆角区域）。
-- 处理 capability 消失/变化；不支持时静默退化为纯透明。
-- 窗口 API 建议（内部能力接口，不是用户设置）：`window_set_background_blur(window, bool)`（区域参数可选）。
-- 与背景不透明度联动：完全不透明时不应请求模糊。
+  **已实现**（libliui 22793b4；当前区域为整个窗口内容矩形）。
+- 处理 capability 消失/变化；不支持时静默退化为纯透明。**已实现**。
+- 窗口 API 建议（内部能力接口，不是用户设置）：`window_set_background_blur(window, bool)`（区域参数可选）。**已实现** `set_background_blur`。
+- 与背景不透明度联动：完全不透明时不应请求模糊。**libliui 侧已用
+  transparent 标志门控**；litty 需按自身背景不透明度调用（背景 100% 不透明时
+  不请求）。
 
 **验收**
 - 真实 KWin 会话中可见模糊；无协议时无报错、无效果；启用/停用逻辑正确（由能力与不透明度自动驱动）；
@@ -452,7 +469,8 @@ World 文本节点，而非逐字 set_node）、大文本性能验收。下方�
 4. **G10/G11 文本表面语义投影与播报/变更合并** —— 两者的 libliui 侧均已实现
    （G10：libliui 381a826；G11：libliui 36e38e2）；Orca 端到端、LAP 高频发布控制与
    大文本性能验收待 litty。
-5. **G4 背景模糊协议** —— 小，观感提升大。
+5. **G4 背景模糊协议** —— libliui 侧已实现（libliui 22793b4）；应用层不透明度
+   联动与圆角区域待 litty。
 6. **G5 装饰/合成粗斜、G6 color-scheme** —— 中/小，逐步打磨。
 7. **G7–G9** —— 按样张与实际需要决定。
 

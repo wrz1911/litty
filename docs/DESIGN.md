@@ -191,8 +191,9 @@ LAP 即 libliui Agency Protocol。
   2. **G2 持久 PTY 会话形态**：**已实现**（libliui 6f17712，P0）；非阻塞 master fd 可接 G1。
   3. **G3 逐格文本渲染入口与逐字形度量**：**已实现**（libliui 33c503c、408c1f0，P0）；
      含过程绘制框线/块字符（双线/虚线/圆弧/对角线回退字体）。
-  4. **G4 `ext-background-effect-v1` 合成器背景模糊协议**：KWin 6.8.4 已支持，旧的
-     `org_kde_kwin_blur` 自 KWin 6.7 起已移除（P1）。
+  4. **G4 `ext-background-effect-v1` 合成器背景模糊协议**：**libliui 侧已实现**
+     （libliui 22793b4，KWin 实测可见模糊；旧的 `org_kde_kwin_blur` 自 KWin 6.7
+     起已移除）；litty 的应用层不透明度联动与圆角区域待做（P1）。
   5. **G5 文字装饰多风格与合成粗斜体**（P1）。
   6. **G10 文本表面语义投影（终端 World/AT-SPI）与 G11 播报/变更合并**：最大化架构差异，
      需要下沉为 libliui 通用能力（P1）。**G10 与 G11 的 libliui 侧均已实现**
