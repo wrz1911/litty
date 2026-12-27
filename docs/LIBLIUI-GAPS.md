@@ -28,7 +28,7 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 | G8 | 窗口装饰绘制辅助 | P2 | 只有阴影边距 + 透明清屏，无内置装饰绘制；2026-12-28 litty 用现有 Canvas `draw_shadow_cutout` 在 CSD margin（24px，resize band 16px）绘制圆角软阴影（blur 14/黑 0.40），最大化/平铺/全屏时边距与阴影消失；libliui 侧仍无内置装饰绘制 |
 | G9 | 高质量模糊 / backdrop 采样 | P2 | Layer blur 为 9×9 近似；Material 不读 backdrop |
 | G10 | 文本表面语义投影（World / AT-SPI） | P1 · libliui 侧已实现 | 已公开文本表面投影与 terminal 角色（libliui 381a826）；litty 已投影 terminal 节点并经 LAP 快照/真实 AT-SPI 验证；2026-12-27 修复只读 terminal 的 AT-SPI 文本滚动（libliui 7a5d7b6）；World 动作参数自描述 action_details 已加入（libliui f41f7d4），litty 为 scroll / set_text_selection 带 schema 与示例；litty 已接入两动作、terminal.status、选区高亮与复制粘贴；Orca 端到端已通过（2026-12-28，window 补 active 状态；litty docs/A11Y-ORCA.md），大文本性能见 litty docs/PERFORMANCE.md |
-| G11 | 主动播报与变更合并（announce / text.changed） | P1 · libliui 侧已实现 | 已公开三层 announce 入口与固定窗口 polite 合并（libliui 36e38e2）；litty 已接入 `terminal.announce`（polite/assertive）与 Agent 命令自动 polite 播报，真实 AT-SPI Announcement 事件验证且不改 World seq；Orca 真实朗读已通过（2026-12-28，Orca 51.2 debug SPEECH OUTPUT + speech-dispatcher；litty docs/A11Y-ORCA.md）；高频发布控制待验证 |
+| G11 | 主动播报与变更合并（announce / text.changed） | P1 · 已完成 | 已公开三层 announce 入口与固定窗口 polite 合并（libliui 36e38e2）；litty 已接入 `terminal.announce`（polite/assertive）与 Agent 命令自动 polite 播报，真实 AT-SPI Announcement 事件验证且不改 World seq；Orca 真实朗读已通过（2026-12-28，Orca 51.2 debug SPEECH OUTPUT + speech-dispatcher；litty docs/A11Y-ORCA.md）；高频发布控制已完成：litty 按帧发布 World，libliui 0b259af 有界事件日志（8 MiB/32768 条，旧事件折叠进回放基线）、`events.dropped` 订阅缺口与 replay `truncated/oldest_seq`，内存回归 30,000 次 8 KiB 节点更新 RSS 稳定约 14.4 MiB |
 
 > **最大架构差异**：无障碍（AT-SPI）与 LAP 同源共 World；G10/G11 是把这项差异发挥出来
 > 并下沉到 libliui 的关键项。
@@ -437,9 +437,13 @@ World 适配器与宿主分别提供 `libliui_agency_atspi_announce` /
 与 Agent `terminal.run` 的自动 polite 播报接入；真实 AT-SPI 监听器验证公告事件、
 politeness 且不改 World seq。**Orca 端到端（2026-12-28）**：litty 的标题、终端当前行、
 polite/assertive 公告、Agent 自动播报与后台标签公告均被 Orca 51.2 朗读，并经本地
-speech-dispatcher 送达 TTS 层（见 litty docs/A11Y-ORCA.md）。**仍待**：LAP 订阅在终端
-高频输出下的发布频率控制（按帧发布 World 文本节点，而非逐字 set_node）；性能基线与
-长跑见 litty docs/PERFORMANCE.md。
+speech-dispatcher 送达 TTS 层（见 litty docs/A11Y-ORCA.md）。**高频发布控制
+（2026-12-28）**：litty 的 World 发布在帧回调内按帧执行（实测 600k 行输出 4s 内只产生
+35 条 `node.changed`，约 9 条/s；窗口被遮挡时 Wayland 无帧回调）；libliui `0b259af`
+将事件日志改为有界（8 MiB/32768 条）并把旧事件折叠进回放基线，`observe.subscribe`
+游标落后时发送 `events.dropped`，`time.control replay` 增加 `truncated/oldest_seq`；
+30,000 次 8 KiB 节点更新 RSS 稳定约 14.4 MiB（seq=30002）。性能基线与长跑见
+litty docs/PERFORMANCE.md。
 下方保留原缺口记录作背景。
 
 **现状**
@@ -520,7 +524,8 @@ speech-dispatcher 送达 TTS 层（见 litty docs/A11Y-ORCA.md）。**仍待**�
    节点并经 LAP 与真实 AT-SPI 验证（含 Agent 直接 PTY 接口的输入/输出投影）；
    选区/滚动 World 动作、复制粘贴与 AT-SPI 选区读取已接入；G11 已接入
    `terminal.announce` 与 Agent 命令播报；Orca 端到端已验证（litty docs/A11Y-ORCA.md）；
-   LAP 高频发布控制待做；性能基线与长跑见 litty docs/PERFORMANCE.md。
+   LAP 高频发布控制已完成（litty 按帧发布 + libliui 0b259af 有界事件日志/订阅缺口/
+   replay 截断）；性能基线与长跑见 litty docs/PERFORMANCE.md。
 5. **G4 背景模糊协议** —— libliui 侧已实现（libliui 22793b4）；litty 已做透明与
    默认不透明度联动（2026-12-27，KWin 协议请求与窗口帧 alpha 验证）；圆角模糊区域
    已实现（libliui 821e809；2026-12-28，WAYLAND_DEBUG 验证 25 个矩形）。

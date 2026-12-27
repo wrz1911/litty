@@ -213,8 +213,9 @@ LAP 即 libliui Agency Protocol。
      需要下沉为 libliui 通用能力（P1）。**G10 与 G11 的 libliui 侧均已实现**
      （G10：libliui 381a826，`text_surface` 投影 + terminal 角色；G11：libliui 36e38e2，
      三层 announce 入口 + 固定窗口 polite 合并）；litty 已用 text_surface 投影
-     terminal 节点并经 LAP 快照与真实 AT-SPI 验证；G11 播报与 LAP 高频发布控制
-     仍待 litty。
+     terminal 节点并经 LAP 快照与真实 AT-SPI 验证；G11 播报与 LAP 高频发布控制均
+     已完成（litty 按帧发布 World；libliui 0b259af 有界事件日志 8 MiB/32768 条、
+     回放基线、`events.dropped` 订阅缺口与 replay `truncated/oldest_seq`）。
   7. 次级项：跟随系统深浅色（G6 已完成：libliui bc7cd1a 的 color-scheme 读取/
      监听 API；litty 2026-12-28 接入浅色主题与运行期切换）、字体栅格化策略、
      窗口装饰绘制辅助、高质量模糊/backdrop 采样（P2）。
@@ -356,6 +357,10 @@ LAP 即 libliui Agency Protocol。
   Terminal 与 Agent 节点（role terminal、scroll/set_text_selection 动作）。
   长跑与资源：30s 持续输出、20 次 Agent 标签开关、双后台标签输出下 RSS 有界可回落，
   fd/线程/DRM 无增长（工具 `tools/longrun_check.py`，数据见 PERFORMANCE.md）。
+  LAP 事件日志有界（libliui 0b259af）：World 事件按约 8 MiB/32768 条裁剪，旧事件
+  折叠进回放基线；订阅游标落后时发 `events.dropped`，replay 返回
+  `truncated/oldest_seq`；30,000 次 8 KiB 节点更新 RSS 稳定约 14.4 MiB；litty 的
+  World 发布在帧回调内按帧执行（600k 行输出 4s 内 35 条 `node.changed`）。
   Orca 端到端：窗口节点补 AT-SPI `active` 状态后，Orca 51.2 读出标题与终端当前行；
   polite/assertive 公告、`terminal.run` 自动播报与后台 Agent 标签公告进入
   `SPEECH OUTPUT`，并经本地 speech-dispatcher 发送 `<speak>…</speak>` 到 TTS 层

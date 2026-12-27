@@ -83,12 +83,25 @@ python3 tools/bench_lap.py --socket /run/user/1000/litty-debug.sock --pid "$(pgr
    下仅约 550 行）；终端不可接受。litty 设为 10 MiB（Ghostty 默认），103 列约 11,250 行；
    单测 `test_scrollback_budget` 覆盖 3000 行历史保留。
 
+## World 事件日志有界（2026-12-28，libliui 0b259af）
+
+- 问题：`World::events_` 无界；终端每帧 `node.changed` 携带完整节点 JSON，持续输出
+  会随事件数增长内存（G11 高频发布控制的剩余项）。
+- 修复：事件日志按约 8 MiB 序列化预算 / 32768 条裁剪，旧事件折叠进回放基线；
+  `observe.subscribe` 游标落后时发送 `events.dropped`，`time.control replay` 增加
+  `truncated/oldest_seq`，旧事件仍可经基线与保留事件重建快照。
+- 实测（临时 C ABI 程序，8 KiB 节点值更新）：30,000 次更新 RSS 从约 14.3 MiB 稳定在
+  14.4 MiB（seq=30002），不再随更新数增长。
+- litty 发布仍按帧：600k 行输出约 4s 内只产生 35 条 `node.changed`（约 9 条/s；
+  窗口被遮挡时 Wayland 无帧回调，事件更少）。
+
 ## 备注与尚未覆盖
 
 - 单机单次结果，受桌面/其他进程影响；scale 1.5、bash、默认主题。
 - 有 LAP 客户端连接时保持 16ms 快 tick（保即时性），空闲 CPU ~1.3–1.7%（单核）；
   后续可在 World 未变化时跳过 AT-SPI sync，或把 server/AT-SPI 改成事件驱动进一步降低。
-- 长跑已覆盖 30s/phase、300k 行持续输出、20 次标签开关与双后台标签；i915 DRM
+- 长跑已覆盖 30s/phase、300k 行持续输出、20 次标签开关与双后台标签；World 事件
+  日志已加 8 MiB/32768 条上限（见上节，内存回归在 libliui C ABI 层完成）；i915 DRM
   内存通过 `/proc/<pid>/fdinfo` 观测（88,240 KiB 稳定）。分钟/小时级、帧调度抖动、
   IME/读屏并发、多客户端并发仍尚未覆盖。
 - 回滚行数随列数/样式密度变化（页粒度）；10 MiB 是字节预算而非固定行数。

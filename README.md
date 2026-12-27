@@ -127,6 +127,11 @@
   i915 DRM 86,188→88,240 KiB、fd/线程 41/6 稳定；20 次 Agent 标签开关无 fd/线程/DRM
   增长；双后台标签峰值 RSS 98.7MB、关闭后回落 78.6MB；负载下 status p50 10.1ms、
   结束后 17.2ms。
+- LAP 事件与日志有界（2026-12-28，libliui 0b259af）：litty 的 World 发布按帧执行
+  （600k 行输出约 4s 内只产生 35 条 `node.changed`）；libliui 将 World 事件日志
+  限制为约 8 MiB/32768 条并把旧事件折叠进回放基线，订阅游标落后时发送
+  `events.dropped`，`time.control replay` 标记 `truncated/oldest_seq`；30,000 次
+  8 KiB 节点更新 RSS 稳定约 14.4 MiB。
 - 外观与播报（深色主题）：窗口帧角点 alpha=0、内部 alpha=224（12px 圆角 + 0.88 不透明度）；
   AT-SPI 监听器收到 `hello-announce`(polite)、`Agent ran: …`(polite) 与
   `urgent`(assertive)，World seq 不变。
