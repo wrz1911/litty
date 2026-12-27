@@ -37,7 +37,8 @@
 - LAP（`--agency SOCKET`）：`litty.window` + `litty.terminal`（role=terminal，value/
   text.rects/caret/anchor）、`scroll` 动作（`delta`/`to`/`row` 以及 AT-SPI
   的 `type`/`start`/`end`/`to_point`）、`set_text_selection` 动作（caret/anchor
-  为 UTF-8 字节偏移）、`input.inject` 键/指针/文本/IME 注入、
+  为 UTF-8 字节偏移；两个动作均带 `action_details`：说明、JSON Schema 参数与示例，
+  可从 `observe.snapshot` 直接发现参数约定）、`input.inject` 键/指针/文本/IME 注入、
   `terminal.run`/`terminal.write` 直接 PTY 命令、`terminal.status`、
   `terminal.announce`（polite/assertive 屏幕阅读器公告，Agent 执行
   `terminal.run` 时自动 polite 播报）、`render.snapshot`（仅 litty 自己窗口帧，bgra8）。

@@ -264,7 +264,8 @@ LAP 即 libliui Agency Protocol。
 - **LAP World 与 Agent PTY 接口**：`--agency SOCKET`；`litty.window` + `litty.terminal`
   （role=terminal，value/text.rects/caret/anchor 来自 `libliui_agency_text_surface_*`）；
   `terminal.run` / `terminal.write` 直接写 PTY；`input.inject` 键/指针/文本/IME 注入；
-  `scroll` / `set_text_selection` World 动作；`terminal.status`（滚动条/光标/
+  `scroll` / `set_text_selection` World 动作（带 `action_details` 参数 schema
+  与示例自描述，libliui f41f7d4）；`terminal.status`（滚动条/光标/
   活动屏幕/键盘模式）；`terminal.announce` 与 Agent 命令自动 polite 播报
   （G11 AT-SPI Announcement，不改变 World seq）；
   `render.snapshot`（仅本窗口帧，bgra8/artifact）。

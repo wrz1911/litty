@@ -3,9 +3,11 @@
 #include <string_view>
 #include <vector>
 
+#include <nlohmann/json.hpp>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include "keys.hpp"
+#include "terminal_actions.hpp"
 #include "terminal.hpp"
 #include "theme.hpp"
 
@@ -518,6 +520,48 @@ void test_cursor_blink_mode() {
     CHECK(!terminal.snapshot().cursor.blinking);
 }
 
+void test_terminal_action_details() {
+    constexpr std::size_t action_count =
+        sizeof(litty::kTerminalActions) / sizeof(litty::kTerminalActions[0]);
+    constexpr std::size_t detail_count =
+        sizeof(litty::kTerminalActionDetails) /
+        sizeof(litty::kTerminalActionDetails[0]);
+    CHECK(action_count == detail_count);
+    for (std::size_t i = 0; i < detail_count; ++i) {
+        const libliui_agency_action_desc &detail =
+            litty::kTerminalActionDetails[i];
+        CHECK(detail.struct_size == sizeof(detail));
+        CHECK(detail.name != nullptr &&
+              std::string_view(detail.name) ==
+                  std::string_view(litty::kTerminalActions[i]));
+        CHECK(detail.description != nullptr &&
+              detail.description[0] != '\0');
+        CHECK(detail.arguments_json != nullptr &&
+              detail.example_json != nullptr);
+        const nlohmann::json arguments =
+            nlohmann::json::parse(detail.arguments_json);
+        CHECK(arguments.is_object());
+        CHECK(arguments.contains("properties") &&
+              arguments["properties"].is_object());
+        const nlohmann::json example =
+            nlohmann::json::parse(detail.example_json);
+        CHECK(example.is_object());
+        for (auto it = example.begin(); it != example.end(); ++it) {
+            CHECK(arguments["properties"].contains(it.key()));
+        }
+    }
+    const nlohmann::json scroll = nlohmann::json::parse(
+        litty::kTerminalActionDetails[0].arguments_json);
+    CHECK(scroll["properties"].contains("delta"));
+    CHECK(scroll["properties"].contains("to"));
+    CHECK(scroll["properties"].contains("type"));
+    const nlohmann::json selection = nlohmann::json::parse(
+        litty::kTerminalActionDetails[1].arguments_json);
+    const nlohmann::json required =
+        nlohmann::json::array({"caret", "anchor"});
+    CHECK(selection["required"] == required);
+}
+
 } // namespace
 
 int main() {
@@ -536,6 +580,7 @@ int main() {
     test_scrollback_and_status();
     test_selection_and_paste();
     test_cursor_blink_mode();
+    test_terminal_action_details();
     if (failures == 0) {
         std::printf("litty.terminal: all checks passed\n");
         return 0;

@@ -1,4 +1,5 @@
 #include "lap.hpp"
+#include "terminal_actions.hpp"
 
 #include <libliui/agency/agency.h>
 #include <libliui/agency/text_surface.h>
@@ -26,8 +27,6 @@ namespace {
 
 constexpr const char *kWindowNode = "litty.window";
 constexpr const char *kTerminalNode = "litty.terminal";
-const char *const kTerminalActions[] = {"scroll", "set_text_selection"};
-
 struct CodePointPos {
     std::uint16_t line = 0;
     std::uint16_t column = 0;
@@ -1200,6 +1199,9 @@ void Lap::publish(const Snapshot &snap, const LapGeometry &geometry,
         impl.error = "text surface projection failed";
         return;
     }
+    node.action_details = kTerminalActionDetails;
+    node.action_detail_count = static_cast<std::uint32_t>(
+        sizeof(kTerminalActionDetails) / sizeof(kTerminalActionDetails[0]));
     if (libliui_agency_world_set_node(impl.world, &node) ==
         LIBLIUI_RESULT_OK) {
         impl.last_signature = std::move(signature);
