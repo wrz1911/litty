@@ -25,7 +25,7 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 | G5 | 文字装饰多风格与合成粗斜体 | P1 · libliui 侧已实现 | 多风格下划线 + 缺字面合成粗斜（libliui 0fec614）；litty 已映射 SGR 4:0–4:5 与粗/斜（缺面合成）并通过窗口帧验证（2026-12-27） |
 | G6 | 跟随系统深浅色（portal color-scheme） | P2 | 只读 reduced-motion / contrast |
 | G7 | 字体栅格化策略 | P2 | 固定灰度 + 1/4px 子像素；有 1–4× 超采样 |
-| G8 | 窗口装饰绘制辅助 | P2 | 只有阴影边距 + 透明清屏，无内置装饰绘制 |
+| G8 | 窗口装饰绘制辅助 | P2 | 只有阴影边距 + 透明清屏，无内置装饰绘制；2026-12-28 litty 用现有 Canvas `draw_shadow_cutout` 在 CSD margin（24px，resize band 16px）绘制圆角软阴影（blur 14/黑 0.40），最大化/平铺/全屏时边距与阴影消失；libliui 侧仍无内置装饰绘制 |
 | G9 | 高质量模糊 / backdrop 采样 | P2 | Layer blur 为 9×9 近似；Material 不读 backdrop |
 | G10 | 文本表面语义投影（World / AT-SPI） | P1 · libliui 侧已实现 | 已公开文本表面投影与 terminal 角色（libliui 381a826）；litty 已投影 terminal 节点并经 LAP 快照/真实 AT-SPI 验证；2026-12-27 修复只读 terminal 的 AT-SPI 文本滚动（libliui 7a5d7b6）；World 动作参数自描述 action_details 已加入（libliui f41f7d4），litty 为 scroll / set_text_selection 带 schema 与示例；litty 已接入两动作、terminal.status、选区高亮与复制粘贴；Orca 端到端与大文本性能待 litty |
 | G11 | 主动播报与变更合并（announce / text.changed） | P1 · libliui 侧已实现 | 已公开三层 announce 入口与固定窗口 polite 合并（libliui 36e38e2）；litty 已接入 `terminal.announce`（polite/assertive）与 Agent 命令自动 polite 播报，真实 AT-SPI Announcement 事件验证且不改 World seq；Orca 真实朗读与高频发布控制待验证 |

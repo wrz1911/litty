@@ -264,7 +264,9 @@ LAP 即 libliui Agency Protocol。
   动作与 World caret/anchor、AT-SPI 选区读取同源。
 - **默认外观**：窗口透明 + 合成器背景模糊（支持时默认开启、背景不透明度 0.88、
   12px 圆角；模糊区域按同一圆角裁剪（libliui 模糊半径，2*12+1 矩形近似）；不支持
-  模糊时保持不透明）；光标闪烁（DEC 模式 12，530ms，聚焦时闪烁，输入重置）。
+  模糊时保持不透明）；CSD 阴影（24px 透明 margin + 16px resize band，圆角内容外
+  应用绘制软阴影 blur 14/黑 0.40，最大化/平铺/全屏时消失）；光标闪烁（DEC 模式 12，
+  530ms，聚焦时闪烁，输入重置）。
 - **IME**：text-input-v3 光标矩形跟随终端光标；preedit 在光标处带下划线显示；
   commit/delete_before/delete_after 写入 PTY；LAP `input.inject` 的 text/ime 可驱动
   同一路径。
@@ -277,6 +279,9 @@ LAP 即 libliui Agency Protocol。
   默认隐藏，仅在 Agent 正在操作/演示或等待用户输入（访问请求）时自动出现；出现时
   终端网格自动缩行（25↔24 行）把内容顶到栏上方，不遮挡/不越界；2 秒无活动后自动
   隐藏并恢复，不参与滚屏与终端选区。
+  CSD 边距 24px（resize band 16px）内由应用用 Canvas `draw_shadow_cutout` 绘制软
+  阴影（圆角阴影与 12px 圆角内容一致，blur 14、黑 0.40）；最大化/平铺/全屏时边距
+  与阴影自动消失；窗口捕获包含边距（1512×972，内容 1440×900）。
 - **运行期授权审批**：`--agency SOCKET` 时每个 LAP 连接在 `session.hello` 前进入审批；
   底栏提示 + Enter 允许 / Esc 拒绝；同一请求投影为 host-only `Agent access request`
   dialog（AT-SPI allow/deny 动作，Agent 快照不可见）；客户端断开自动清理；开发测试用
@@ -309,8 +314,10 @@ LAP 即 libliui Agency Protocol。
   圆角窗口帧（角点 alpha=0/内部 224）与 AT-SPI 公告（polite/assertive、不改 seq）验证。
   鼠标/焦点上报经原始模式助手与 LAP 注入验证（SGR 按下/松开、滚轮 64、Ctrl 修饰、
   Shift 旁路、`CSI O/I` 焦点事件，退出后模式复位）。
-  PNG 渲染经 LAP 验证：`format:"png"` 的 inline/artifact 结果均解码为 1440×900 RGBA，
-  并与 bgra8 经客户端转换的 PNG 逐像素一致。
+  PNG 渲染经 LAP 验证：`format:"png"` 的 inline/artifact 结果均解码为 1512×972 RGBA
+  （内容 1440×900 + 24px 阴影边距），并与 bgra8 经客户端转换的 PNG 逐像素一致。
+  CSD 阴影经窗口帧验证：capture 1512×972，外缘 alpha 0→内容边约 38 的平滑渐变，
+  内容区 alpha=224/圆角 12；LAP status/echo 回归通过。
   运行期审批与窗口外观：AT-SPI allow/deny 与键盘 Enter/Esc 批准或拒绝连接（拒绝返回
   `authorization denied`）；待审批时 Host-only 对话节点仅出现在 AT-SPI、底栏显示访问
   请求且窗口帧有提示文字；客户端断开自动清除；底栏自动显隐与动态网格（空闲 25 行/
@@ -321,8 +328,7 @@ LAP 即 libliui Agency Protocol。
   客户端；渲染验证用 LAP `render.snapshot` 取本窗口帧，无需全屏截图。
 - **独有差异点（当前市面终端不具备）**：Agent 直接操作 PTY（非键鼠模拟），且其输入
   回显与输出与人类输入共享同一屏幕、同一 World、同一 AT-SPI 投影。
-- **尚未实现**：窗口阴影与装饰细化、Agent 独立 PTY
-  会话、更长时长的性能/GPU 资源长跑验收。
+- **尚未实现**：Agent 独立 PTY 会话、更长时长的性能/GPU 资源长跑验收。
 
 ---
 

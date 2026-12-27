@@ -235,6 +235,13 @@ void LittyApp::on_frame(Canvas &canvas) {
             applied_blur_radius_ = blur_radius;
         }
     }
+    // Soft CSD shadow drawn in the surface margin around the rounded window.
+    if (!maximized_ && !fullscreen_ && !tiled_) {
+        (void)canvas.draw_shadow_cutout(
+            Rect{0.0f, 0.0f, window_width_, window_height_},
+            Color{0.0f, 0.0f, 0.0f, theme_.shadow_alpha},
+            window_corner_radius(), theme_.shadow_blur);
+    }
     // Transparent background only when the compositor actually provides
     // background blur; without blur the window stays visually opaque.
     const bool translucent = window_ && window_->background_blur_active();
@@ -532,6 +539,12 @@ void LittyApp::on_pointer(const PointerEvent &event) {
             window_height_ -
             (bottom_bar_visible() ? theme_.bottom_bar_height : 0.0f);
         if (event.y < theme_.top_bar_height || event.y >= bottom_top) {
+            return;
+        }
+        // Pointer events in the shadow/resize margin (negative or beyond
+        // content size) belong to the window chrome, not the terminal.
+        if (event.x < 0.0f || event.y < 0.0f ||
+            event.x >= window_width_ || event.y >= window_height_) {
             return;
         }
     }
@@ -1360,6 +1373,9 @@ int LittyApp::run(const Options &options) {
     }
     window_ = std::make_unique<Window>(std::move(*window));
     (void)window_->set_decoration_mode(DecorationMode::client_side);
+    (void)window_->set_shadow(
+        static_cast<std::uint32_t>(theme_.shadow_margin),
+        static_cast<std::uint32_t>(theme_.shadow_resize_border));
     (void)window_->set_transparent(true);
     (void)window_->set_background_blur(true);
 

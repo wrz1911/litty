@@ -36,6 +36,8 @@
 - 默认外观：窗口透明 + 合成器背景模糊（支持时默认开启，背景不透明度 0.88；
   合成器不支持模糊时保持不透明；支持模糊时窗口背景为 12px 圆角，模糊区域也按
   圆角裁剪（`set_background_blur_radius`，2*12+1 个矩形近似），不向透明角扩散）；
+  CSD 阴影：24px 透明 margin + 16px resize band，应用在圆角内容外绘制软阴影
+  （blur 14 / 黑 0.40），最大化/平铺/全屏时边距与阴影自动消失；
   光标闪烁（DEC 模式 12，530ms，聚焦时闪烁，按键输入重置）。
 - IME（text-input-v3）：光标矩形随终端光标更新；preedit 在光标处带下划线显示，
   commit / delete_before / delete_after 写入 PTY；LAP `input.inject` 支持 text/ime
@@ -77,14 +79,17 @@
 - 默认外观：`WAYLAND_DEBUG` 确认 `get_background_effect`/`set_blur_region` 请求，
   窗口帧背景 alpha=224（0.88）；圆角模糊区域由 25 个矩形组成（上下各 12 条 1px
   条带 + 中间整宽矩形），与 12px 圆角一致；开启/关闭 DEC 模式 12 的闪烁帧差分验证。
+- CSD 阴影：窗口帧 1512×972（内容 1440×900 + 24 logical 阴影边距）；外缘 alpha 0
+  向内容边缘约 38 平滑过渡，内容区仍 alpha=224/12px 圆角；LAP status/echo 回归通过。
 - IME：`WAYLAND_DEBUG` 确认 `zwp_text_input_v3` enable 与 `set_cursor_rectangle`；
   LAP 注入 text/ime 验证 commit、preedit（窗口帧确认 `ni` 带下划线）、`你` 提交与
   delete_before；启用 IME 后键盘输入仍正常。
 - 鼠标/焦点上报：bash 会话中原始模式助手开启 1000/1006/1004；LAP 注入左键按下/
   松开（SGR `0;5;3M`/`m`）、滚轮（按钮 64）、Ctrl 修饰点击、Shift 点击不发给
   PTY（本地选区）、焦点失去/得到（`CSI O`/`CSI I`）；助手退出后模式复位。
-- PNG 渲染：`render.snapshot` 的 `format:"png"` 返回 1440×900 RGBA PNG（inline 与
-  artifact 两种传输均可解码），与 bgra8 经客户端转换的 PNG 逐像素一致；未知格式报错。
+- PNG 渲染：`render.snapshot` 的 `format:"png"` 返回 1512×972 RGBA PNG（内容
+  1440×900 + 24px 阴影边距；inline 与 artifact 两种传输均可解码），与 bgra8 经
+  客户端转换的 PNG 逐像素一致；未知格式报错。
 - 运行期审批与窗口外观（bash 会话）：AT-SPI `allow` 批准首个连接；已授权会话注入
   Enter/Esc 分别批准/拒绝；AT-SPI `deny` 拒绝（返回 `authorization denied`）；
   待审批时底栏显示「Agent 访问请求（pid …）— Enter 允许 · Esc 拒绝」、Agent 快照不含
@@ -103,7 +108,6 @@
 
 ## 尚未实现
 
-窗口阴影与装饰细化、
 Agent 独立 PTY 会话、更长时长的性能/GPU 资源长跑验收等。
 
 ## 构建与运行
