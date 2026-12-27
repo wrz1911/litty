@@ -37,8 +37,7 @@
 - 默认外观：窗口透明 + 合成器背景模糊（支持时默认开启，背景不透明度 0.88；
   合成器不支持模糊时保持不透明；支持模糊时窗口背景为 12px 圆角，模糊区域也按
   圆角裁剪（`set_background_blur_radius`，2*12+1 个矩形近似），不向透明角扩散）；
-  CSD 阴影：24px 透明 margin + 16px resize band，应用在圆角内容外绘制软阴影
-  （blur 14 / 黑 0.40），最大化/平铺/全屏时边距与阴影自动消失；
+  窗口内容铺满整个表面（无应用自绘阴影边距/透明列；外层窗口投影由合成器负责）；
   默认深色主题：打开即为深色，不读取/不监听 portal `color-scheme`（2026-12-28
   产品决定）；浅色主题（背景 `{244,245,248}`@0.92、前景 `{32,35,42}` 等）与
   运行期 `Terminal::set_theme` 保留，供后期设置层使用；
@@ -93,17 +92,17 @@
 - 默认外观：`WAYLAND_DEBUG` 确认 `get_background_effect`/`set_blur_region` 请求，
   深色主题下窗口帧背景 alpha=224（0.88）；圆角模糊区域由 25 个矩形组成（上下各 12 条 1px
   条带 + 中间整宽矩形），与 12px 圆角一致；开启/关闭 DEC 模式 12 的闪烁帧差分验证。
-- CSD 阴影：窗口帧 1512×972（内容 1440×900 + 24 logical 阴影边距）；外缘 alpha 0
-  向内容边缘约 38 平滑过渡，内容区仍 alpha=224/12px 圆角；LAP status/echo 回归通过。
+- 窗口内容铺满表面：窗口帧 1440×900（960×600 逻辑 @1.5×），无 24px 阴影边距/
+  透明列；左缘即终端背景（深色 alpha=224），圆角 12px 角点透明；LAP status/echo
+  回归通过；外层窗口投影由合成器负责。
 - IME：`WAYLAND_DEBUG` 确认 `zwp_text_input_v3` enable 与 `set_cursor_rectangle`；
   LAP 注入 text/ime 验证 commit、preedit（窗口帧确认 `ni` 带下划线）、`你` 提交与
   delete_before；启用 IME 后键盘输入仍正常。
 - 鼠标/焦点上报：bash 会话中原始模式助手开启 1000/1006/1004；LAP 注入左键按下/
   松开（SGR `0;5;3M`/`m`）、滚轮（按钮 64）、Ctrl 修饰点击、Shift 点击不发给
   PTY（本地选区）、焦点失去/得到（`CSI O`/`CSI I`）；助手退出后模式复位。
-- PNG 渲染：`render.snapshot` 的 `format:"png"` 返回 1512×972 RGBA PNG（内容
-  1440×900 + 24px 阴影边距；inline 与 artifact 两种传输均可解码），与 bgra8 经
-  客户端转换的 PNG 逐像素一致；未知格式报错。
+- PNG 渲染：`render.snapshot` 的 `format:"png"` 返回 1440×900 RGBA PNG（inline
+  与 artifact 两种传输均可解码），与 bgra8 经客户端转换的 PNG 逐像素一致；未知格式报错。
 - 运行期审批与窗口外观（bash 会话）：AT-SPI `allow` 批准首个连接；已授权会话注入
   Enter/Esc 分别批准/拒绝；AT-SPI `deny` 拒绝（返回 `authorization denied`）；
   待审批时底栏显示「Agent 访问请求（pid …）— Enter 允许 · Esc 拒绝」、Agent 快照不含
@@ -163,7 +162,7 @@
   维持现状、G9（高质量模糊/backdrop）不做，均为按需项；G8（窗口装饰）由 litty
   用现有 Canvas 自绘满足（详见 [docs/LIBLIUI-GAPS.md](docs/LIBLIUI-GAPS.md)）。
 - 终端 v1（DESIGN）：Wayland/Vulkan 窗口、默认字体与深色主题、持久 PTY、格子渲染、
-  选区/复制粘贴、滚轮回滚、IME、resize/标题/光标、CSD 自绘顶栏与阴影、默认背景
+  选区/复制粘贴、滚轮回滚、IME、resize/标题/光标、CSD 自绘顶栏（内容即窗口、无自绘阴影边距）、默认背景
   模糊与圆角、LAP + AT-SPI 同源 World、Agent 直接 PTY 与独立标签、Orca 端到端朗读、
   运行期授权审批均已在真实 KDE/KWin 会话验证；长跑与事件日志内存有界（见
   [docs/PERFORMANCE.md](docs/PERFORMANCE.md)）。

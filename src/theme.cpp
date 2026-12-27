@@ -79,7 +79,6 @@ Theme light_theme() {
     theme.background = Rgb{244, 245, 248};
     theme.background_alpha = 0.92f;
     theme.bar_background = Rgb{230, 232, 237};
-    theme.shadow_alpha = 0.22f;
     theme.foreground = Rgb{32, 35, 42};
     theme.cursor = Rgb{40, 104, 196};
     theme.selection = Rgb{186, 206, 238};

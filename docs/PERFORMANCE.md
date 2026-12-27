@@ -7,8 +7,7 @@
 
 - 机器：Intel Core Ultra 7 270K Plus；Arch Linux；内核 7.3.9-x64v3-xanmod-custom。
 - 桌面：KDE Plasma / Wayland（KWin 6.8.4）；Intel ARL 显卡（Mesa radv Vulkan）。
-- litty：960×600 逻辑窗口，scale 1.5（内容帧 1440×900；含 24px CSD 阴影边距的
-  窗口捕获为 1512×972），默认字体/主题，bash 会话，
+- litty：960×600 逻辑窗口，scale 1.5（窗口帧 1440×900），默认字体/主题，bash 会话，
   `./build/litty --agency-auto-allow /run/user/1000/litty-debug.sock`。
 - 时间：2026-12-28；单机单次测量，未做重复统计。
 

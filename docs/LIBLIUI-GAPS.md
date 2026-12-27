@@ -26,7 +26,7 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 | G5 | 文字装饰多风格与合成粗斜体 | P1 · libliui 侧已实现 | 多风格下划线 + 缺字面合成粗斜（libliui 0fec614）；litty 已映射 SGR 4:0–4:5 与粗/斜（缺面合成）并通过窗口帧验证（2026-12-27） |
 | G6 | 跟随系统深浅色（portal color-scheme） | P2 · libliui 侧已实现（litty 默认不启用） | libliui bc7cd1a：读取并监听 `org.freedesktop.appearance` 的 `color-scheme`（0/1/2），公开 `libliui_core_color_scheme_read` / `libliui_core_application_watch_color_scheme`（C++ `Application::read_color_scheme` / `watch_color_scheme`）；假 portal（ReadOne 与旧 Read 回退、回调内取消）与真实 KDE portal 读取验证；litty 按用户决定默认深色、不自动跟随（2026-12-28），浅色主题与 `Terminal::set_theme` 保留供后期设置层 |
 | G7 | 字体栅格化策略 | P2 · 维持现状（按需） | 灰度渲染（`FT_LOAD_TARGET_LIGHT`/`FT_RENDER_MODE_LIGHT`）+ 1/4px 水平子像素 + 1–4× 超采样；未加 gamma/stem darkening/LCD 子像素策略；当前 1.5× scale 下窗口帧清晰度与字体度量检查通过，无参考样张要求 |
-| G8 | 窗口装饰绘制辅助 | P2 · 应用层满足（不做通用辅助） | 无内置装饰组件；litty 用现有 Canvas 自绘顶栏/tab/阴影（`draw_shadow_cutout` 在 CSD margin 24px、resize band 16px 绘制圆角软阴影 blur 14/黑 0.40，最大化/平铺/全屏时消失）；libliui 保持不扩通用窗口框架 |
+| G8 | 窗口装饰绘制辅助 | P2 · 应用层满足（不做通用辅助） | 无内置装饰组件；litty 用现有 Canvas 自绘顶栏/tab，窗口内容铺满整个表面、不设 CSD 阴影边距（外层窗口投影由合成器负责）；libliui 保持不扩通用窗口框架 |
 | G9 | 高质量模糊 / backdrop 采样 | P2 · 不做（按需关闭） | Layer blur 为 9×9 近似、Material 不读 backdrop（C1 决定）；终端只使用 G4 合成器背景模糊，不做应用内玻璃卡片，不扩大 Material 边界 |
 | G10 | 文本表面语义投影（World / AT-SPI） | P1 · libliui 侧已实现 | 已公开文本表面投影与 terminal 角色（libliui 381a826）；litty 已投影 terminal 节点并经 LAP 快照/真实 AT-SPI 验证；2026-12-27 修复只读 terminal 的 AT-SPI 文本滚动（libliui 7a5d7b6）；World 动作参数自描述 action_details 已加入（libliui f41f7d4），litty 为 scroll / set_text_selection 带 schema 与示例；litty 已接入两动作、terminal.status、选区高亮与复制粘贴；Orca 端到端已通过（2026-12-28，window 补 active 状态；litty docs/A11Y-ORCA.md），大文本性能见 litty docs/PERFORMANCE.md |
 | G11 | 主动播报与变更合并（announce / text.changed） | P1 · 已完成 | 已公开三层 announce 入口与固定窗口 polite 合并（libliui 36e38e2）；litty 已接入 `terminal.announce`（polite/assertive）与 Agent 命令自动 polite 播报，真实 AT-SPI Announcement 事件验证且不改 World seq；Orca 真实朗读已通过（2026-12-28，Orca 51.2 debug SPEECH OUTPUT + speech-dispatcher；litty docs/A11Y-ORCA.md）；高频发布控制已完成：litty 按帧发布 World，libliui 0b259af 有界事件日志（8 MiB/32768 条，旧事件折叠进回放基线）、`events.dropped` 订阅缺口与 replay `truncated/oldest_seq`，内存回归 30,000 次 8 KiB 节点更新 RSS 稳定约 14.4 MiB |
@@ -347,8 +347,9 @@ CJK 合成元数据）、`core.canvas_core_offscreen`（五种下划线图案像
 ## G8. 窗口装饰绘制辅助 —— P2
 
 **状态（2026-12-28）**：应用层满足。窗口形态已定为 CSD 自绘顶栏（tab + 窗口控制）
-与底栏；litty 已用现有 Canvas 自绘圆角、阴影（`draw_shadow_cutout`）、顶栏/tab 等，
-libliui 不新增通用标题栏/装饰绘制组件，避免把终端窗口框架下沉进核心。
+与底栏；litty 用现有 Canvas 自绘圆角、顶栏/tab 等，窗口内容铺满表面（无自绘阴影
+边距，外层窗口投影由合成器负责）；libliui 不新增通用标题栏/装饰绘制组件，避免把
+终端窗口框架下沉进核心。
 
 **现状**
 - 有 `set_shadow(margin, resize_border)`（[window.h](/home/wrz/jing/libliui/include/libliui/core/window.h:497)）

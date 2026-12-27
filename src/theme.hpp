@@ -38,13 +38,6 @@ struct Theme {
     float bottom_bar_height = 24.0f;
     float control_width = 44.0f;
     Rgb bar_background{22, 25, 30};
-    // Client-side shadow: transparent margin around the content with a soft
-    // shadow drawn by the app; the margin carries a resize band and
-    // disappears when maximized, tiled or fullscreen.
-    float shadow_margin = 24.0f;
-    float shadow_resize_border = 16.0f;
-    float shadow_blur = 14.0f;
-    float shadow_alpha = 0.40f;
     Rgb foreground{215, 218, 224};
     Rgb cursor{143, 180, 255};
     Rgb selection{51, 65, 90};
