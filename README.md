@@ -199,6 +199,34 @@ update-desktop-database ~/.local/share/applications
 kbuildsycoca6
 ```
 
+### KDE Plasma 6.8+ 合成器外阴影（可选）
+
+litty 的窗口内容铺满整个表面，外框投影由合成器负责。KDE Plasma 6.8 起，KWin
+可以为 client-side decoration（CSD）窗口提供“只有阴影（无标题栏）”的装饰，但需要
+一条窗口规则 opt-in（Breeze 装饰主题已声明支持 `shadow` 样式）。本机配置：
+
+```sh
+kwriteconfig6 --file kwinrulesrc --group General --key Order litty-shadow
+kwriteconfig6 --file kwinrulesrc --group litty-shadow --key Description 'litty CSD shadow'
+kwriteconfig6 --file kwinrulesrc --group litty-shadow --key wmclass litty
+kwriteconfig6 --file kwinrulesrc --group litty-shadow --key wmclassmatch 1
+kwriteconfig6 --file kwinrulesrc --group litty-shadow --key wmclasscomplete false
+kwriteconfig6 --file kwinrulesrc --group litty-shadow --key decorationpolicy 3
+kwriteconfig6 --file kwinrulesrc --group litty-shadow --key decorationpolicyrule 2
+qdbus6 org.kde.KWin /KWin reconfigure
+```
+
+- `wmclass=litty` + `wmclassmatch=1`（精确匹配）只作用于 litty 的窗口；
+  `decorationpolicy=3`（Shadow）+ `decorationpolicyrule=2`（Force）。
+- KWin 6.8 的规则索引是 `[General] Order=<规则组名>`；已有其他规则时应把
+  `litty-shadow` 追加到现有 `Order=` 末尾，不要新增旧的 `count=`/`rules=`。
+- 验证：`qdbus6 org.kde.KWin /KWin getWindowInfo <uuid>` 输出 `decorationPolicy: 3`；
+  只截取 litty 窗口（Spectacle 活动窗口截图）为 1500×960（内容 1440×900 + 四周
+  柔和阴影），窗口本身无标题栏。LAP `render.snapshot` 只包含窗口表面（1440×900），
+  不包含合成器绘制的外部阴影。
+- 撤销：删除 `litty-shadow` 规则组并从 `Order=` 移除；若没有其他规则，直接
+  `rm ~/.config/kwinrulesrc && qdbus6 org.kde.KWin /KWin reconfigure`。
+
 用 LAP 调试/观察（建议在带 Wayland 会话环境变量的终端里执行）：
  （`--agency` 模式下每个新连接都要审批；脚本化调试请用 `--agency-auto-allow`。）
 
