@@ -367,8 +367,9 @@ UTF-8 字节偏移（须在码点边界），并提供 cell ↔ 字节偏移双�
 `LIBLIUI_UI_A11Y_ROLE_TERMINAL` 与 AT-SPI role 60。定向测试
 `agency.text_surface` 覆盖几何/校验/滚动/重复发布；`agency.atspi` 用投影生成
 Terminal，经真实 AT-SPI 总线验证 terminal 角色、宽/组合字符矩形、caret/选区与
-文本内容（验证通过，未跑全量）。**仍待**：litty 中的 Orca 真实读屏端到端与
-大文本性能验收。下方保留原缺口记录作背景。
+文本内容（验证通过，未跑全量）。**仍待**：litty 中的 Orca 真实读屏端到端验证。
+性能基线与长跑（2026-12-28，见 litty docs/PERFORMANCE.md）已完成。下方保留原缺口
+记录作背景。
 
 **动作自描述（2026-12-27）**：libliui `f41f7d4` 为 World 动作补齐
 `action_details`（与命令同构的 description + arguments JSON Schema + example；
@@ -424,7 +425,8 @@ World 适配器与宿主分别提供 `libliui_agency_atspi_announce` /
 **litty 应用情况（2026-12-27）**：litty 通过 `terminal.announce`（polite/assertive）
 与 Agent `terminal.run` 的自动 polite 播报接入；真实 AT-SPI 监听器验证公告事件、
 politeness 且不改 World seq。**仍待**：Orca 真实朗读、LAP 订阅在终端高频输出下的
-发布频率控制（按帧发布 World 文本节点，而非逐字 set_node）、大文本性能验收。
+发布频率控制（按帧发布 World 文本节点，而非逐字 set_node）待做；性能基线与长跑已见
+litty docs/PERFORMANCE.md。
 下方保留原缺口记录作背景。
 
 **现状**
@@ -504,8 +506,8 @@ politeness 且不改 World seq。**仍待**：Orca 真实朗读、LAP 订阅在�
    （G10：libliui 381a826；G11：libliui 36e38e2）；litty 已用 G10 投影 terminal
    节点并经 LAP 与真实 AT-SPI 验证（含 Agent 直接 PTY 接口的输入/输出投影）；
    选区/滚动 World 动作、复制粘贴与 AT-SPI 选区读取已接入；G11 已接入
-   `terminal.announce` 与 Agent 命令播报；Orca 端到端、LAP 高频发布控制与
-   大文本性能验收待 litty。
+   `terminal.announce` 与 Agent 命令播报；Orca 端到端、LAP 高频发布控制待 litty；
+   性能基线与长跑见 litty docs/PERFORMANCE.md。
 5. **G4 背景模糊协议** —— libliui 侧已实现（libliui 22793b4）；litty 已做透明与
    默认不透明度联动（2026-12-27，KWin 协议请求与窗口帧 alpha 验证）；圆角模糊区域
    已实现（libliui 821e809；2026-12-28，WAYLAND_DEBUG 验证 25 个矩形）。

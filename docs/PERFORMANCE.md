@@ -48,6 +48,26 @@ python3 tools/bench_lap.py --socket /run/user/1000/litty-debug.sock --pid "$(pgr
 `seq 1 100000` 的 0.11–0.13 s 与 `seq 1 500000` 的 0.24–0.36 s 为多次运行范围；
 回滚行数在 103 列、10 MiB 字节预算下约 11,250 行（页粒度估算）。
 
+## 长跑验收（2026-12-28）
+
+工具：`python3 tools/longrun_check.py --socket SOCKET --pid PID --seconds 30
+--churn 20`（同一 litty 实例，bash 会话，auto-allow）。
+
+- 基线：RSS 63,688 kB、HWM 63,688 kB、fd 41、线程 6；i915 fdinfo
+  `drm-total-system0` 86,188 KiB；空闲 `terminal.status` 17.2ms。
+- 阶段 1（主标签持续输出）：`for` 300 轮 × 1000 行 = 300k 行、31.9s；RSS 峰值
+  76,488 kB，HWM 76,488 kB；DRM 峰值 88,240 KiB；fd 41、线程 6 保持不变；
+  负载中 `terminal.status` p50 10.1ms / max 10.3ms（31 次采样）。
+- 阶段 2（Agent 标签 open/exit 循环 20 次）：RSS 76,488 → 77,876 kB（+1.4MB，
+  分配器保留），fd 41 → 41、线程 6 → 6、DRM 88,240 → 88,240 KiB 均无增长。
+- 阶段 3（两个后台 Agent 标签同时持续输出）：RSS 峰值 98,708 kB、fd 峰值 43；
+  关闭两个标签后 RSS 回落到 78,624 kB（HWM 97,520 kB），fd 回到 41，DRM 仍
+  88,240 KiB。
+- 收尾：空闲 `status` 17.2ms；LAP 客户端保持连接时空闲 CPU 1.67%（16ms tick）。
+
+结论：30s 级长跑下 RSS 随回滚/渲染缓冲有界波动并可回落，无 fd、线程或 i915 DRM
+客户端内存增长；标签开关不泄漏会话/PTY/World 节点；负载下 LAP 交互保持约 10ms。
+
 ## 本轮发现并修复
 
 1. **libliui 定时器默认 250ms 松弛**：`Loop::at` 给 `sd_event_add_time` 传 `accuracy=0`，
@@ -68,8 +88,9 @@ python3 tools/bench_lap.py --socket /run/user/1000/litty-debug.sock --pid "$(pgr
 - 单机单次结果，受桌面/其他进程影响；scale 1.5、bash、默认主题。
 - 有 LAP 客户端连接时保持 16ms 快 tick（保即时性），空闲 CPU ~1.3–1.7%（单核）；
   后续可在 World 未变化时跳过 AT-SPI sync，或把 server/AT-SPI 改成事件驱动进一步降低。
-- 长输出测试约 5 秒、640k 行；更长时间（分钟/小时级）内存稳定、GPU 资源增长、帧调度
-  抖动、IME/读屏并发、多客户端并发尚未覆盖。
+- 长跑已覆盖 30s/phase、300k 行持续输出、20 次标签开关与双后台标签；i915 DRM
+  内存通过 `/proc/<pid>/fdinfo` 观测（88,240 KiB 稳定）。分钟/小时级、帧调度抖动、
+  IME/读屏并发、多客户端并发仍尚未覆盖。
 - 回滚行数随列数/样式密度变化（页粒度）；10 MiB 是字节预算而非固定行数。
 - 本轮未重新测 `lap capture` 与 PNG 渲染耗时；`render.snapshot` 仍可能返回上一帧
   （内容变化后先丢弃一帧再比较）。

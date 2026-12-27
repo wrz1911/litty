@@ -116,6 +116,10 @@
 - 性能基线（2026-12-28，详见 [docs/PERFORMANCE.md](docs/PERFORMANCE.md)）：
   `terminal.status` 往返 ~17ms、按键回显 ~23ms、`seq` 50 万行 ~0.36s、回滚 ~11,250 行、
   长输出后 RSS 84.8MB 稳定；空闲 CPU 0.2–0.5%（无客户端）、~1.3–1.7%（Agent 连接中）。
+- 长跑验收（30s/阶段，`tools/longrun_check.py`）：持续输出 300k 行 RSS 63.7→76.5MB、
+  i915 DRM 86,188→88,240 KiB、fd/线程 41/6 稳定；20 次 Agent 标签开关无 fd/线程/DRM
+  增长；双后台标签峰值 RSS 98.7MB、关闭后回落 78.6MB；负载下 status p50 10.1ms、
+  结束后 17.2ms。
 - 外观与播报：窗口帧角点 alpha=0、内部 alpha=224（12px 圆角 + 0.88 不透明度）；
   AT-SPI 监听器收到 `hello-announce`(polite)、`Agent ran: …`(polite) 与
   `urgent`(assertive)，World seq 不变。
@@ -124,7 +128,7 @@
 
 ## 尚未实现
 
-更长时长的性能/GPU 资源长跑验收等。
+Orca 端到端朗读验证、设置/配置层（后期）、DSH/Node LAP 客户端（后期）等。
 
 ## 构建与运行
 

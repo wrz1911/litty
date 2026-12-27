@@ -291,6 +291,9 @@ LAP 即 libliui Agency Protocol。
   默认 250ms 松弛）；回滚预算默认 10 MiB。基线（2026-12-28，见
   [PERFORMANCE.md](PERFORMANCE.md)）：status ~17ms、按键回显 ~23ms、seq 50 万行 ~0.36s、
   长输出后 RSS 84.8MB 稳定；空闲 CPU 0.2–0.5%（无客户端）/~1.3–1.7%（有连接）。
+  长跑验收（30s/阶段，`tools/longrun_check.py`）：300k 行持续输出 RSS 63.7→76.5MB、
+  i915 DRM 86,188→88,240 KiB，fd/线程稳定；20 次标签开关无增长；双后台标签峰值
+  98.7MB/关闭后 78.6MB；负载下 status p50 10.1ms、DRM 稳定（见 PERFORMANCE.md）。
 - **多标签页**：顶栏 tab 区每会话一个标签（标题跟随 shell、活动高亮、过长截断）；
   Ctrl+Shift+T 新建（独立 shell/PTY）、Ctrl+Shift+W 关闭、Ctrl+Tab/Ctrl+PageDown 与
   Ctrl+Shift+Tab/Ctrl+PageUp 切换、点击 tab 切换；各会话独立 state/PTY/写入队列，
@@ -337,12 +340,14 @@ LAP 即 libliui Agency Protocol。
   `terminal.run`（内容互不可见）、`terminal.status`、选区与 `scroll` 动作；
   `activate:false` 后台会话不改变活动标签；`exit` 后节点移除；AT-SPI 同时出现
   Terminal 与 Agent 节点（role terminal、scroll/set_text_selection 动作）。
+  长跑与资源：30s 持续输出、20 次 Agent 标签开关、双后台标签输出下 RSS 有界可回落，
+  fd/线程/DRM 无增长（工具 `tools/longrun_check.py`，数据见 PERFORMANCE.md）。
 - **验证手段**：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI
   客户端；渲染验证用 LAP `render.snapshot` 取本窗口帧，无需全屏截图。
 - **独有差异点（当前市面终端不具备）**：Agent 直接操作 PTY（非键鼠模拟），且其输入
   回显与输出与人类输入共享同一屏幕、同一 World、同一 AT-SPI 投影；Agent 还可通过
   `terminal.session.open` 创建自己的独立 PTY 标签并按节点操作。
-- **尚未实现**：更长时长的性能/GPU 资源长跑验收。
+- **尚未实现**：Orca 端到端朗读验证、设置/配置层（后期）、DSH/Node LAP 客户端（后期）。
 
 ---
 
