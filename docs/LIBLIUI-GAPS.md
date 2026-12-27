@@ -1,0 +1,433 @@
+# libliui 缺口清单（littyy 终端视角）
+
+状态：**详细缺口清单** · 2026-12-27
+依据：对 libliui 当前工作树与本机环境（Arch / KDE Plasma / KWin 6.8.4 /
+wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
+注意：当前无真实 Wayland 会话，**协议与视觉行为尚未在 KWin 实测**；
+本文不是实现计划：缺口是为终端需要而列的，是否补、何时补仍待讨论。
+文中 API 草图只是讨论用，不是 ABI 提案。
+
+优先级定义：
+
+- **P0**：阻塞终端 v1 核心（没有它，终端做不成或做不好）。
+- **P1**：决定"美"与"原生整合"体验，v1 强烈需要。
+- **P2**：打磨项，按需。
+- **不做**：已决定不补的边界（见最后一节），避免被误当缺口。
+
+## 总览
+
+| 编号 | 缺口 | 优先级 | 现状一句话 |
+|---|---|---|---|
+| G1 | 公开事件源（fd watch + 定时器） | P0 · 已实现 | 已公开 `application_watch_fd` / `add_timer` / `event_source_cancel`（libliui e3a6a4b） |
+| G2 | 持久 PTY 会话形态 | P0 | 只有一次性 `shell_run_pty` |
+| G3 | 逐格文本渲染入口与逐字形度量 | P0 | Text API 只有段落 shaping 与整行 measure |
+| G4 | 合成器背景模糊协议 | P1 | 只有透明清屏，无 `ext-background-effect-v1` |
+| G5 | 文字装饰多风格与合成粗斜体 | P1 | 只有单线装饰；斜体不做合成 |
+| G6 | 跟随系统深浅色（portal color-scheme） | P2 | 只读 reduced-motion / contrast |
+| G7 | 字体栅格化策略 | P2 | 固定灰度 + 1/4px 子像素；有 1–4× 超采样 |
+| G8 | 窗口装饰绘制辅助 | P2 | 只有阴影边距 + 透明清屏，无内置装饰绘制 |
+| G9 | 高质量模糊 / backdrop 采样 | P2 | Layer blur 为 9×9 近似；Material 不读 backdrop |
+| G10 | 文本表面语义投影（World / AT-SPI） | P1 | 节点字段与映射已有，但缺通用“文本表面→World/AT-SPI”投影模块与 terminal 角色 |
+| G11 | 主动播报与变更合并（announce / text.changed） | P1 | 公开头未见播报 API；LAP 有 observe.subscribe，但缺通用合并/节流策略 |
+
+> **最大架构差异**：无障碍（AT-SPI）与 LAP 同源共 World；G10/G11 是把这项差异发挥出来
+> 并下沉到 libliui 的关键项。
+
+---
+
+## G1. 公开事件源（fd watch + 定时器）—— P0（已实现）
+
+**状态（2026-12-27）**：已在 libliui 提交 `e3a6a4b` 补齐：公开
+`libliui_core_application_watch_fd`、`libliui_core_application_add_timer`
+（一次性/周期）、`libliui_core_event_source_cancel` 与 C++ 的 `EventFlag` / RAII
+`EventSource`。下方“现状”保留作缺口历史记录。定向测试 `core.cpp_application`、
+`core.c_abi`、`core.abi_symbols`、`core.abi_headers`、`core.abi_inventory`、
+`core.llm_api_index` 通过（未跑全量）。
+
+**现状**
+- libliui 的 Linux 事件循环是单线程 sd-event；内部 `Loop` 已有
+  `watch(fd, events, handler)`、`modify_watch`、`unwatch`、
+  `at(when, fn)` / `after(delay, fn)` / `cancel(id)`：
+  [loop.hpp](/home/wrz/jing/libliui/src/core/detail/core/loop.hpp:37)。
+- 但这是**内部**实现，公开生命周期只有 `libliui_core_application_post`（线程安全地投递任务）
+  和 `window_request_frame`（[application.h](/home/wrz/jing/libliui/include/libliui/core/application.h:67)）。
+- 没有公开的 fd 监听或定时器；当前应用要驱动光标闪烁只能自建线程 + `post`。
+
+**为什么终端需要**
+- PTY master fd 可直接接入 sd-event，无需读线程 + 跨线程搬运；读 PTY、输入、
+  渲染、LAP、portal 都在同一条事件循环里。
+- 光标闪烁、平滑滚动、淡入淡出都依赖精确定时器。
+- 这才是"systemd 原生整合"的真实落点。
+
+**建议（最小形态）**
+- 公开抽象事件源 API，**不暴露** epoll/sd_event 细节：
+  - fd 监听：events（可读/可写）、回调、取消；
+  - 定时器：一次性/周期性、回调、取消；
+  - 回调都在事件循环线程运行；取消在回调内安全；应用停止后不再回调。
+- 草图（仅讨论用）：
+
+  ```c
+  libliui_result libliui_core_application_watch_fd(
+      libliui_core_application *app, int fd, uint32_t events,
+      libliui_core_event_fn fn, void *userdata,
+      libliui_core_event_source **out);
+  libliui_result libliui_core_application_add_timer(
+      libliui_core_application *app, uint64_t delay_ns, uint64_t interval_ns,
+      libliui_core_event_fn fn, void *userdata,
+      libliui_core_event_source **out);
+  libliui_result libliui_core_event_source_cancel(
+      libliui_core_event_source *source);
+  ```
+
+**验收**
+- PTY 可读时回调触发；定时器按预期触发；回调内取消安全；
+  取消后/应用停止后无回调；不引入忙轮询；无泄漏。
+
+**风险**：公共 ABI 增加；需明确线程与生命周期约束；与 `application_post` 的语义区分
+（事件源只能主线程注册，`post` 可跨线程）。
+
+---
+
+## G2. 持久 PTY 会话形态 —— P0
+
+**现状**
+- `libliui_unix` 有正确 PTY 原语：`posix_openpt(O_RDWR|O_NOCTTY|O_CLOEXEC|O_NONBLOCK)`、
+  `grantpt/unlockpt`、`ptsname_r`、`TIOCSWINSZ` 初值；子进程 `setsid`/`TIOCSCTTY`。
+- 但公开入口 `shell_run_pty` 是**一次性 run 模型**：默认 `timeout_ms=30000`、
+  合并 stdout/stderr、回调借用 master fd、有捕获上限
+  （[unix.hpp](/home/wrz/jing/libliui/include/libliui/unix/unix.hpp:160)）。实现是带
+  20ms poll 超时的阻塞循环（[unix.cpp](/home/wrz/jing/libliui/src/unix/unix.cpp:741)）。
+- unixd 的 `shell.start/poll/input/signal/stop` 已有持久会话语义
+  （[UNIXD.md](/home/wrz/jing/libliui/docs/UNIXD.md:115)），但那是远端服务协议，本地没有对应
+  持久 API。
+
+**为什么终端需要**
+- 终端就是持久会话：长期运行的 shell、无超时、持续双向读写、动态 resize、
+  Ctrl-C/job control、子进程退出回收、输出流式消费（不能截断在 4 MiB）。
+
+**建议**
+- 在 `libliui_unix` 提供本地持久 PTY 会话：start（program/args/cwd/env/rows/cols）
+  → session；非阻塞读写（部分写/背压）；resize；发信号；wait/reap；stop。
+- 会话 fd 能接到 G1 的事件源上；或会话自带 poll fd，由应用事件循环驱动。
+- 若决定不在 `libliui_unix` 做，终端领域库需自己实现这些原语（会重复代码，需权衡）。
+
+**验收**
+- 交互式 shell 正常；Ctrl-C/作业控制；resize 触发 `SIGWINCH`；EOF；
+  退出状态；无僵尸进程；大输出不卡死、不截断；部分写处理；并发会话不互相干扰；
+  子进程不继承多余 fd；信号屏蔽清理（与现有 UNIXD 细节对齐）。
+
+**风险**：`SIGCHLD` 与多会话回收；阻塞/非阻塞边界；控制终端语义；安全（fd 清理）。
+
+---
+
+## G3. 逐格文本渲染入口与逐字形度量 —— P0
+
+**现状**
+- `Text` 是段落对象：create / measure / draw / hit_test / position / selection /
+  caret / outline（[text.h](/home/wrz/jing/libliui/include/libliui/core/text.h:25)）；
+  整段 shaping 由 HarfBuzz 完成。
+- 有文本度量 `ascent/descent/line_height`
+  （[canvas.h](/home/wrz/jing/libliui/include/libliui/core/canvas.h:116)、
+  [canvas.h](/home/wrz/jing/libliui/include/libliui/core/canvas.h:422)）与整行宽度测量，
+  但**没有逐字形位置/advance 查询，也没有逐单元格定位绘制入口**。
+- Material 是受控能力：最多 4 顶点 strip、112B push constant、256B UBO、
+  4 个额外纹理槽（[MATERIAL.md](/home/wrz/jing/libliui/docs/MATERIAL.md:28)），
+  不适合一次提交数千单元格四边形；它不是任意几何管线。
+- 内部已有字形图集：灰度覆盖率 + 彩色/位图字形（`FT_LOAD_COLOR`/BGRA）、
+  水平 1/4 像素子像素定位、可选 1–4× 超采样
+  （[canvas.h](/home/wrz/jing/libliui/include/libliui/core/canvas.h:426)）——资源可复用。
+
+**为什么终端需要“美”**
+- 网格对齐：宽字符占 2 格并居中；组合字符、变体选择符、emoji 落在同一簇；
+  回退字体（中文）宽度不一致时仍要落在格子上。
+- 每个单元格的背景、前景、粗体/斜体、装饰线、光标都要精确对齐。
+- 性能：不能每格建一个 Text 对象每帧 shaping；必须批量提交、增量按脏行更新。
+- 这也是“字体一前一后”真正好看的前提。
+
+**建议（两条路，待选）**
+- **A. 公开网格文本/字形批 API**：输入是“簇（UTF-8）+ 单元格列/跨列数 + 样式 +
+  位置（由 cell 坐标换算）”，一次提交一批；可选的整行 shaping 支持跨格连字
+  （默认开/关待决，倾向 v1 关闭）。输出可测量结果供选区/命中测试。
+- **B. 在 libliui 内核里做终端专用渲染路径**（复用现有 atlas/管线），应用只喂
+  终端核心的 cell 帧。改动更集中，但要防框架被终端需求塑形。
+- **过程绘制 box-drawing / block 字符**：由网格渲染层按几何绘制（不依赖回退字体），
+  保证像素级对齐（来自竞品调研，建议并入网格渲染设计）。
+
+**需要一起明确的度量**
+- 代表字形的 advance（确定 cell 宽）、字体 ascent/descent（已有）、
+  cluster 包围盒；宽字符的 2 格居中规则由谁决定（建议终端核心给宽度，渲染层只负责放）。
+
+**验收**
+- DPR 1 / 1.25 / 1.5 / 2 下格线对齐不抖动、无缝；CJK 双宽、组合字符、emoji、
+  彩色字形正确；80×24 与 300×80 场景的绘制/同步开销可测；视觉回归截图通过。
+
+**风险**：这是会动到 libliui 公共 API 的最大项；须按 ABI 方法论、补测试与文档；
+不要顺手把它做成通用文本框布局引擎。
+
+---
+
+## G4. 合成器背景模糊协议 —— P1
+
+**现状**
+- 窗口支持透明清屏与预乘 alpha swapchain
+  （[window.h](/home/wrz/jing/libliui/include/libliui/core/window.h:508)），但协议清单里
+  **没有**背景效果协议；`protocols/` 只有 fake-input 与 wlr-layer-shell。
+- 本机 wayland-protocols 1.50 自带 staging 的
+  [ext-background-effect-v1.xml](/usr/share/wayland-protocols/staging/ext-background-effect/ext-background-effect-v1.xml)；
+  本机 KWin 6.8.4 的 `libkwin` 含 `ext_background_effect` 字符串。
+- KWin 6.7 起移除了旧的 `org_kde_kwin_blur`，由上游协议取代
+  （[KWin 提交 7f9e0aa1](https://invent.kde.org/plasma/kwin/-/commit/7f9e0aa1cd2c2ab4fea1097800893b6f780089eb)）。
+
+**为什么终端需要**
+- “毛玻璃/亚克力”只能由合成器模糊窗口后面的桌面；自绘模糊做不到。
+- 透明没有模糊只是“能看见后面”，有模糊才是“好看的玻璃感”。
+
+**建议**
+- 绑定 `ext_background_effect_manager_v1`，读取 blur capability；
+  每个 toplevel 表面创建 effect 对象，设置模糊区域（整窗或圆角区域）。
+- 处理 capability 消失/变化；不支持时静默退化为纯透明。
+- 窗口 API 建议（内部能力接口，不是用户设置）：`window_set_background_blur(window, bool)`（区域参数可选）。
+- 与背景不透明度联动：完全不透明时不应请求模糊。
+
+**验收**
+- 真实 KWin 会话中可见模糊；无协议时无报错、无效果；启用/停用逻辑正确（由能力与不透明度自动驱动）；
+  最大化/还原/缩放后区域正确；日志可诊断。
+
+**风险**：staging 协议仍可能变动；不同合成器支持不一；需能力检测。
+
+---
+
+## G5. 文字装饰多风格与合成粗斜体 —— P1
+
+**现状**
+- 文本样式标志只有 bold / underline / strikethrough / overline / italic + weight +
+  family + line_height + letter_spacing + decoration_color + decoration_thickness
+  （[canvas.h](/home/wrz/jing/libliui/include/libliui/core/canvas.h:101)）；装饰是**单线**。
+- 斜体由 Fontconfig 选真实字面，**不做合成倾斜**（[CANVAS-CONTRACT.md](/home/wrz/jing/libliui/docs/CANVAS-CONTRACT.md:60)）；
+  没有合成粗体。
+- JetBrains Mono 自带真实 Italic/Bold Italic，默认字体不受影响；但中文回退字体或
+  其他回退字体可能缺斜体/粗体。
+
+**为什么终端需要**
+- 终端要表达 SGR 4:1–4:5（单线/双线/波浪/点线/虚线）与独立颜色的装饰。
+- TUI（vim diff、git、ls 高亮）大量依赖粗体/斜体/暗淡；回退字体没有对应字面时，
+  没有合成就会“样式丢失”。
+
+**建议**
+- 装饰样式枚举（solid / double / curly / dotted / dashed）+ 位置/粗细覆盖；
+  可作为 G3 网格 API 的一部分，或先由终端应用用 Path 自绘（需要 G3 给出位置）。
+- 合成粗体/斜体：缺字面时自动生效（内部行为，不暴露开关）。
+- OpenType 特性选择（如默认关连字、`zero` 等）若需要，也在这里一次想清楚。
+
+**验收**
+- SGR 4:1–4:5 截图对比；缺斜体字体的测试样张；默认字体不受影响；
+  IME/选区/光标不受影响。
+
+---
+
+## G6. 跟随系统深浅色（portal color-scheme） —— P2
+
+**现状**
+- 只读 `org.freedesktop.appearance` 的 `reduced-motion` 与 `contrast`
+  （[system_appearance.cpp](/home/wrz/jing/libliui/src/core/detail/core/system_appearance.cpp:52)）；
+  没有读 `color-scheme`（0=无偏好 / 1=暗 / 2=亮）。
+
+**为什么终端需要**
+- “打开就好看、默认跟随系统”的最自然实现；不需要设置面板。
+- 是否启用自动深浅由产品决定（可固定一套默认主题）。
+
+**建议**：读取并监听 `color-scheme`，提供当前值给应用；应用据此切换内置主题。
+
+**验收**：portal 假服务测试 + KWin 真实切换验证；reduced-motion 行为不受影响。
+
+---
+
+## G7. 字体栅格化策略 —— P2
+
+**现状**
+- 灰度抗锯齿 `FT_RENDER_MODE_LIGHT`；水平 1/4 像素子像素定位
+  （[atlas.cpp](/home/wrz/jing/libliui/src/core/detail/text/atlas.cpp:198)）；
+  `set_text_oversample`（1–4×，[canvas.h](/home/wrz/jing/libliui/include/libliui/core/canvas.h:426)）已在。
+- 没有 hinting、gamma、stem darkening、LCD 子像素抗锯齿等策略；默认固定。
+
+**为什么终端需要**
+- 终端是“字为主”的界面，字形的清晰/润泽/均匀度直接决定“美”；不同字体在
+  不同 DPR 下的最优策略不同。
+
+**建议**：由 libliui 定一组好默认（内部策略，不是用户选项）；
+可选做“轻 hinting/无 hinting”“stem darkening”“gamma”“对比度”。LCD 子像素
+与灰度之间要权衡（彩色边缘 vs 清晰度）。
+
+**验收**：1×/2×/分数缩放下与参考渲染对比；字体度量不变；无性能回退。
+
+---
+
+## G8. 窗口装饰绘制辅助 —— P2
+
+**现状**
+- 有 `set_shadow(margin, resize_border)`（[window.h](/home/wrz/jing/libliui/include/libliui/core/window.h:497)）
+  与透明清屏；CSD 模式走 `xdg-decoration`。
+- 没有内置的标题栏/装饰绘制组件；圆角、阴影本体、描边需应用自己画。
+
+**为什么终端需要**
+- 若默认做成“无标题栏、内容即窗口”，就不需要装饰（终端自己画圆角/阴影即可）。
+- 若要做极简自绘标题栏，缺一套一致的绘制辅助。
+
+**建议**：先定窗口形态（待决）。若做标题栏，提供最小 CSD 绘制辅助或在终端应用里画；
+不把它做成通用窗口框架。
+
+---
+
+## G9. 高质量模糊 / backdrop 采样 —— P2（按需）
+
+**现状**
+- Layer blur 是 9×9 2D 近似（[CANVAS-CONTRACT.md](/home/wrz/jing/libliui/docs/CANVAS-CONTRACT.md:80)），
+  大半径/大面积质量一般。
+- Material 不能直接读 backdrop 或其他 Layer（C1 决策，[MATERIAL-C-DECISIONS.md](/home/wrz/jing/libliui/docs/MATERIAL-C-DECISIONS.md:10)）：
+  “玻璃卡片覆盖在内容上”做不了。
+
+**为什么终端需要**
+- 窗口背景模糊走 G4 合成器即可；只有“自绘氛围层/玻璃卡片”才需要这个。
+- 终端若不做玻璃卡片，此项可不动。
+
+**建议**：按样张需要再决定；不要为了特效扩大 Material 边界。
+
+---
+
+## G10. 文本表面语义投影（World / AT-SPI）—— P1（最大架构差异的下沉项）
+
+**现状**
+- libliui 的 AT-SPI 桥已能把 World 节点的 role/state/value、caret/anchor、actions 与
+  `text.rects`（每字符矩形）投到 AT-SPI 的 Text 接口
+  （[AGENCY-AT-MAPPING.md](/home/wrz/jing/libliui/docs/AGENCY-AT-MAPPING.md:28)、
+  [agency.h](/home/wrz/jing/libliui/include/libliui/agency/agency.h:66)）。
+- 角色表有 `text_field`/`text_area`（→ AT-SPI `text`），**没有 `terminal` 角色**
+  （[AGENCY-AT-MAPPING.md](/home/wrz/jing/libliui/docs/AGENCY-AT-MAPPING.md:40)）。
+- 但没有通用的“文本表面（行/字符/单元格/光标/选区）→ World 文本节点 + 文本矩形”投影模块：
+  每个应用要自己拼 `value`、`text.rects`、caret/anchor 与 actions。
+
+**为什么终端需要（也是最大差异化）**
+- 终端屏幕要作为可访问文本对象：屏幕阅读器能读内容、光标、选区与字符范围几何；
+  Agent 通过 LAP 读同一份语义。
+- 宽字符（占 2 格）、组合字符、emoji 的“码点 ↔ 单元格 ↔ 像素矩形”映射必须稳定；
+  回滚视图滚动时 value/caret/selection 同步变化。
+- 大屏幕/回滚文本的偏移与分段：不能每次整屏返回巨大字符串与每字符矩形。
+- 结构角色（terminal）与只读语义（读屏可读，写入走输入意图）。
+
+**建议（下沉到 libliui 通用能力）**
+- 提供通用的文本表面投影辅助（例如放在 `libliui_agency`）：输入“可见行文本 +
+  每码点矩形 + 光标/选区 + 动作名”，输出 World 节点描述与增量更新策略。
+- 角色表补 `terminal`（AT-SPI2 有该角色 `ATSPI_ROLE_TERMINAL`，
+  [atspi-constants.h](/usr/include/at-spi-2.0/atspi/atspi-constants.h:1575)），
+  或明确用 `text_area` 的等价语义并实测读屏器行为。
+- 与 G3 一起定 geometry 契约：cell ↔ 码点 ↔ 像素矩形；单元测试覆盖宽字符、组合字符、emoji、
+  选区偏移和滚动后的值更新。
+
+**验收**
+- Orca 能读出屏幕文本、光标位置与选区；键盘移动/选择有正确反馈；大文本不阻塞；
+  AT-SPI 与 LAP 快照内容一致（同一个 World）。
+
+---
+
+## G11. 主动播报与变更合并（announcement / text.changed）—— P1
+
+**现状**
+- LAP 已有 `observe.subscribe` 与事件类型（含 `text.changed`，按 `seq` 排序）
+  （[AGENCY-PROTOCOL.md](/home/wrz/jing/libliui/docs/AGENCY-PROTOCOL.md:457)）。
+- 在公开头与文档中未找到主动播报/公告（announce / live region）API；
+  也没有通用的“文本变更合并/节流”策略。
+
+**为什么终端需要**
+- 读屏器场景要“新输出朗读”，高频输出要合并而不是每字符播报；光标/标题/模式变化也要通知。
+- Agent 订阅同样需要节流与稳定快照（高频 `text.changed` 不能淹没 LAP 连接）。
+- 这是无障碍与 LAP“充分发挥”的公共底座，应用层各自实现会不一致。
+
+**建议**
+- libliui 无障碍桥提供 announce/公告入口，并规定合并/节流策略；或由 World 提供统一的
+  text.changed 增量事件，由 AT-SPI 桥与 LAP 订阅共用。
+- 默认策略：高频输出合并到固定时间窗；动作/模式变化即时；受 reduced-motion/用户偏好影响。
+
+**验收**
+- 高频输出下 AT-SPI 与 LAP 事件数量受控、最终状态不丢；Orca 朗读合理；
+  订阅端“先快照后订阅、丢弃旧 seq”可正常使用。
+
+---
+
+## 明确不补 / 已决定不做
+
+- **字体文件加载 API**（`FcConfigAppFontAdd*`）：已决定依赖系统字体包
+  （Arch：`ttf-jetbrains-mono`、`noto-fonts-cjk`），不随应用分发字体；不补。
+- **PipeWire 默认依赖**：不进终端默认依赖；libliui 的 media 模块是可选且默认 OFF。
+  可听提示音/内嵌媒体以后若需要再议。
+- **systemd 单元 / per-window scope / journald 记录终端内容**：不做。
+- **Material 任意几何 / backdrop**：不扩（保持 C1/C3 边界）。
+- **配置系统、选项解析、设置 UI**：不属于 libliui 框架，属终端应用层（后期能力，初期不做）；
+  框架侧不提供。
+- **X11 / XWayland / OpenGL 回退 / 多平台**：不做。
+- **终端功能**（标签页、分屏、会话恢复、图形协议、搜索……）：属于应用层需求，
+  不是 libliui 缺口。
+
+## 不算缺口、已具备的能力
+
+- VT 语义与输入编码：由系统包 `libghostty-vt`（1.1.0，MIT）提供——解析/状态机、UTF-8/宽字符、
+  键鼠/粘贴编码、选择/搜索、Unicode 数据等；**不重复开发**，也不作为 libliui 缺口。
+- PTY 原语（`posix_openpt`/`ptsname_r`/`TIOCSWINSZ`/`setsid`/`TIOCSCTTY`）。
+- 透明窗口、预乘 alpha、CSD 阴影边距、`set_text_oversample`、文本 shaping、
+  彩色字形、色彩管理（P3/scRGB/PQ 路径）、主题系统、motion 原语
+  （Bezier/Spring/AnimatedValue）、`Application::post`、LAP（World/Session/Grant/
+  observe/act/input.inject/render.snapshot）、IME（text-input-v3）与剪贴板。
+- 字体链：`libliui_core_font_desc` 的 latin/cjk 槽可显式设置
+  “JetBrains Mono + Noto Sans Mono CJK SC”。
+- AT-SPI/World 已有基础：节点 role/state/value、caret/anchor、actions、`text.rects`、
+  text 选区/滚动请求回 World（[AGENCY-AT-MAPPING.md](/home/wrz/jing/libliui/docs/AGENCY-AT-MAPPING.md:77)）；
+  LAP 有 `observe.subscribe`（含 `text.changed`）。
+
+## 下沉 vs 应用层（哪些该进 libliui）
+
+**下沉进 libliui（其他应用也受益）**
+- G1 事件源、G2 持久 PTY（`libliui_unix`）、G3 网格文本渲染与度量（Canvas/text）、
+  G4 合成器背景模糊（window）、G5 装饰/合成粗斜（text）、G10 文本表面语义投影、
+  G11 播报/变更合并（agency/atspi）；G6–G9 视需要。
+
+**留在终端应用/领域层（不污染框架）**
+- VT 封装与终端屏幕模型、主题/ANSI 调色板默认值、设置/配置解析与默认值表（后期）、
+  选择/复制粘贴、滚动条、shell 集成、LAP 终端 World 的具体 schema 与动作映射、
+  快捷键绑定、TERM/terminfo 与启动参数。
+
+**判断标准**：只有终端需要且与终端语义强相关 → 应用/领域层；若是“通用能力的一次具体使用”
+（事件循环、PTY、网格文本、文本无障碍投影）→ 下沉。
+
+## 建议的补齐顺序（供讨论，非计划）
+
+1. **G1 事件源** —— 已实现（libliui e3a6a4b）；解锁 PTY 与动画的原生接线。
+2. **G2 持久 PTY 会话** —— 小到中，让终端“能用”。
+3. **G3 逐格文本渲染与度量**（含过程绘制框线/块字符）—— 中，最影响“美/正确/性能”；
+   先做过样张再定 API；**G10/G11 的投影设计应与 G3 一起确定**。
+4. **G10/G11 文本表面语义投影与播报/变更合并** —— 最大化架构差异（差异化上优先级最高，
+   实现上依赖 G3 的几何映射）。
+5. **G4 背景模糊协议** —— 小，观感提升大。
+6. **G5 装饰/合成粗斜、G6 color-scheme** —— 中/小，逐步打磨。
+7. **G7–G9** —— 按样张与实际需要决定。
+
+## 待验证（真实 KWin 会话）
+
+- G4 背景模糊在 KWin 6.8.4 的实际观感与能力检测。
+- G3 在分数缩放（1.25/1.5）下的文本清晰度与格线对齐。
+- 中文 IME 预编辑在终端光标位置的表现。
+- （应用层）长跑内存、`render.snapshot` 视觉回归的稳定性。
+
+---
+
+参考文件：
+[loop.hpp](/home/wrz/jing/libliui/src/core/detail/core/loop.hpp:37)、
+[application.h](/home/wrz/jing/libliui/include/libliui/core/application.h:67)、
+[unix.hpp](/home/wrz/jing/libliui/include/libliui/unix/unix.hpp:160)、
+[unix.cpp](/home/wrz/jing/libliui/src/unix/unix.cpp:741)、
+[text.h](/home/wrz/jing/libliui/include/libliui/core/text.h:25)、
+[canvas.h](/home/wrz/jing/libliui/include/libliui/core/canvas.h:101)、
+[MATERIAL.md](/home/wrz/jing/libliui/docs/MATERIAL.md:28)、
+[window.h](/home/wrz/jing/libliui/include/libliui/core/window.h:497)、
+[fonts.cpp](/home/wrz/jing/libliui/src/core/detail/text/fonts.cpp:35)、
+[system_appearance.cpp](/home/wrz/jing/libliui/src/core/detail/core/system_appearance.cpp:52)、
+[PLATFORMS.md](/home/wrz/jing/libliui/docs/PLATFORMS.md:53)、
+[MEDIA-PIPELINE.md](/home/wrz/jing/libliui/docs/MEDIA-PIPELINE.md:8)。
