@@ -453,4 +453,85 @@ std::vector<std::uint8_t> Terminal::encode_key(const KeyInput &input) {
     return out;
 }
 
+TerminalStatus Terminal::status() const {
+    TerminalStatus result;
+    if (!ok()) {
+        return result;
+    }
+    ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_COLS, &result.cols);
+    ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_ROWS, &result.rows);
+    std::size_t total = 0;
+    std::size_t scrollback = 0;
+    ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_TOTAL_ROWS, &total);
+    ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS,
+                         &scrollback);
+    result.total_rows = total;
+    result.scrollback_rows = scrollback;
+    GhosttyTerminalScrollbar scrollbar{};
+    if (ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SCROLLBAR,
+                             &scrollbar) == GHOSTTY_SUCCESS) {
+        result.scrollbar_total = scrollbar.total;
+        result.scrollbar_offset = scrollbar.offset;
+        result.scrollbar_len = scrollbar.len;
+    }
+    GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+    if (ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN,
+                             &screen) == GHOSTTY_SUCCESS) {
+        result.alternate_screen = screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE;
+    }
+    bool mouse = false;
+    if (ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING,
+                             &mouse) == GHOSTTY_SUCCESS) {
+        result.mouse_tracking = mouse;
+    }
+    ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS,
+                         &result.keyboard_flags);
+    ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_CURSOR_X,
+                         &result.cursor_x);
+    ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_CURSOR_Y,
+                         &result.cursor_y);
+    ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE,
+                         &result.cursor_visible);
+    result.title = title();
+    return result;
+}
+
+void Terminal::scroll_rows(int delta_rows) {
+    if (!ok() || delta_rows == 0) {
+        return;
+    }
+    GhosttyTerminalScrollViewport behavior{};
+    behavior.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
+    behavior.value.delta = static_cast<intptr_t>(delta_rows);
+    (void)ghostty_terminal_scroll_viewport(terminal_, behavior);
+}
+
+void Terminal::scroll_to_top() {
+    if (!ok()) {
+        return;
+    }
+    GhosttyTerminalScrollViewport behavior{};
+    behavior.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_TOP;
+    (void)ghostty_terminal_scroll_viewport(terminal_, behavior);
+}
+
+void Terminal::scroll_to_bottom() {
+    if (!ok()) {
+        return;
+    }
+    GhosttyTerminalScrollViewport behavior{};
+    behavior.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;
+    (void)ghostty_terminal_scroll_viewport(terminal_, behavior);
+}
+
+void Terminal::scroll_to_row(std::uint64_t row) {
+    if (!ok()) {
+        return;
+    }
+    GhosttyTerminalScrollViewport behavior{};
+    behavior.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW;
+    behavior.value.row = static_cast<std::size_t>(row);
+    (void)ghostty_terminal_scroll_viewport(terminal_, behavior);
+}
+
 } // namespace litty

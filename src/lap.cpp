@@ -8,6 +8,8 @@
 #include <nlohmann/json.hpp>
 #include <xkbcommon/xkbcommon.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -24,6 +26,7 @@ namespace {
 
 constexpr const char *kWindowNode = "litty.window";
 constexpr const char *kTerminalNode = "litty.terminal";
+const char *const kTerminalActions[] = {"scroll"};
 
 // Build the projected value exactly as the text-surface contract defines it:
 // cells in column order, gaps as spaces, trailing blanks omitted, lines joined
@@ -90,7 +93,9 @@ struct Lap::Impl {
     std::string error;
     std::string last_signature;
     libliui::core::Window *window = nullptr;
-    std::function<void(std::string_view)> write_pty;
+    LapOps ops;
+    std::string last_value;
+    LapGeometry last_geometry;
     std::uint64_t command_route = 0;
     std::vector<std::uint8_t> frame;
     std::uint32_t frame_width = 0;
@@ -108,6 +113,10 @@ struct Lap::Impl {
                                                        const char *name,
                                                        const char *args_json,
                                                        char **out_result_json);
+    static libliui_result LIBLIUI_CALL handle_action(void *userdata,
+                                                      const char *node,
+                                                      const char *action,
+                                                      const char *args_json);
 };
 
 libliui_result LIBLIUI_CALL Lap::Impl::handle_input(void *userdata,
@@ -122,8 +131,68 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_input(void *userdata,
             return LIBLIUI_RESULT_INVALID_ARGUMENT;
         }
         const std::string type = event.value("type", std::string{});
+        if (type == "pointer") {
+            if (self->window == nullptr) {
+                return LIBLIUI_RESULT_INVALID_STATE;
+            }
+            libliui::core::PointerEvent pointer{};
+            const std::string phase =
+                event.value("phase", std::string{"move"});
+            if (phase == "enter") {
+                pointer.type = libliui::core::PointerEventType::enter;
+            } else if (phase == "leave") {
+                pointer.type = libliui::core::PointerEventType::leave;
+            } else if (phase == "move" || phase == "motion") {
+                pointer.type = libliui::core::PointerEventType::move;
+            } else if (phase == "press") {
+                pointer.type = libliui::core::PointerEventType::press;
+            } else if (phase == "release") {
+                pointer.type = libliui::core::PointerEventType::release;
+            } else if (phase == "scroll") {
+                pointer.type = libliui::core::PointerEventType::scroll;
+            } else if (phase == "relative_motion") {
+                pointer.type =
+                    libliui::core::PointerEventType::relative_motion;
+            } else {
+                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            }
+            pointer.x = event.value("x", 0.0f);
+            pointer.y = event.value("y", 0.0f);
+            pointer.scroll_x = event.value("scroll_x", 0.0f);
+            pointer.scroll_y = event.value("scroll_y", 0.0f);
+            pointer.relative_x = event.value("relative_x", 0.0f);
+            pointer.relative_y = event.value("relative_y", 0.0f);
+            pointer.wheel = event.value("wheel", false);
+            pointer.stop = event.value("stop", false);
+            pointer.double_click = event.value("double_click", false);
+            pointer.cancelled = event.value("cancelled", false);
+            pointer.click_count = static_cast<std::uint32_t>(
+                std::clamp<std::int64_t>(event.value("click_count", 0), 0, 4));
+            pointer.time = static_cast<std::uint32_t>(std::clamp<std::int64_t>(
+                event.value("time", 0), 0, 0xffffffffLL));
+            if (event.contains("mods") && event["mods"].is_number()) {
+                const auto raw = event["mods"].get<std::int64_t>();
+                if (raw >= 0) {
+                    pointer.mods = static_cast<std::uint32_t>(raw) & 0x0fu;
+                }
+            }
+            const std::string button =
+                event.value("button", std::string{});
+            if (button == "left") {
+                pointer.button = libliui::core::PointerButton::left;
+            } else if (button == "right") {
+                pointer.button = libliui::core::PointerButton::right;
+            } else if (button == "middle") {
+                pointer.button = libliui::core::PointerButton::middle;
+            }
+            const auto injected = self->window->inject_pointer(pointer);
+            if (!injected) {
+                return injected.error().code;
+            }
+            return LIBLIUI_RESULT_OK;
+        }
         if (type != "key") {
-            // Pointer, text and IME injection are not wired yet.
+            // Text and IME injection are not wired yet.
             return LIBLIUI_RESULT_UNSUPPORTED;
         }
         const std::string phase = event.value("phase", std::string{"press"});
@@ -312,12 +381,38 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
         const std::string command_name(name);
         const bool is_run = command_name == "terminal.run";
         const bool is_write = command_name == "terminal.write";
-        if (!is_run && !is_write) {
+        const bool is_status = command_name == "terminal.status";
+        if (!is_run && !is_write && !is_status) {
             return LIBLIUI_RESULT_UNSUPPORTED;
         }
         const auto args = nlohmann::json::parse(args_json);
         if (!args.is_object()) {
             return LIBLIUI_RESULT_INVALID_ARGUMENT;
+        }
+        if (is_status) {
+            if (!self->ops.status) {
+                return LIBLIUI_RESULT_UNSUPPORTED;
+            }
+            const TerminalStatus status = self->ops.status();
+            const nlohmann::json result = {
+                {"cols", status.cols},
+                {"rows", status.rows},
+                {"total_rows", status.total_rows},
+                {"scrollback_rows", status.scrollback_rows},
+                {"alternate_screen", status.alternate_screen},
+                {"mouse_tracking", status.mouse_tracking},
+                {"keyboard_flags", status.keyboard_flags},
+                {"cursor",
+                 {{"x", status.cursor_x},
+                  {"y", status.cursor_y},
+                  {"visible", status.cursor_visible}}},
+                {"scrollbar",
+                 {{"total", status.scrollbar_total},
+                  {"offset", status.scrollbar_offset},
+                  {"len", status.scrollbar_len}}},
+                {"title", status.title},
+            };
+            return emit_json_result(out_result_json, result);
         }
         const char *const field = is_run ? "command" : "data";
         if (!args.contains(field) || !args[field].is_string()) {
@@ -331,20 +426,173 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
         if (is_run && value.find_first_of("\r\n") != std::string::npos) {
             return LIBLIUI_RESULT_INVALID_ARGUMENT;
         }
-        if (!self->write_pty) {
+        if (!self->ops.write_pty) {
             return LIBLIUI_RESULT_UNSUPPORTED;
         }
         if (is_run) {
             std::string line = value;
             line.push_back('\r');
-            self->write_pty(line);
+            self->ops.write_pty(line);
             return emit_json_result(
                 out_result_json,
                 nlohmann::json{{"bytes", line.size()}, {"command", value}});
         }
-        self->write_pty(value);
+        self->ops.write_pty(value);
         return emit_json_result(out_result_json,
                                 nlohmann::json{{"bytes", value.size()}});
+    } catch (const std::exception &) {
+        return LIBLIUI_RESULT_INVALID_ARGUMENT;
+    }
+}
+
+namespace {
+
+int line_of_offset(const std::string &value, std::uint64_t offset) {
+    if (offset > value.size()) {
+        offset = value.size();
+    }
+    int line = 0;
+    for (std::size_t i = 0; i < offset; ++i) {
+        if (value[i] == '\n') {
+            ++line;
+        }
+    }
+    return line;
+}
+
+std::uint64_t json_byte_offset(const nlohmann::json &args, const char *name) {
+    if (!args.contains(name) || !args[name].is_number()) {
+        return 0;
+    }
+    if (args[name].is_number_unsigned()) {
+        return args[name].get<std::uint64_t>();
+    }
+    const auto raw = args[name].get<std::int64_t>();
+    return raw > 0 ? static_cast<std::uint64_t>(raw) : 0;
+}
+
+} // namespace
+
+// World action handler. `scroll` is used by AT-SPI text scrolling (which
+// sends its own type/start/end/to_point arguments) and by agents (delta /
+// to / row). It only moves the viewport; the next frame republishes the
+// visible screen through the same terminal node.
+libliui_result LIBLIUI_CALL Lap::Impl::handle_action(void *userdata,
+                                                     const char *node,
+                                                     const char *action,
+                                                     const char *args_json) {
+    auto *self = static_cast<Impl *>(userdata);
+    if (self == nullptr || node == nullptr || action == nullptr ||
+        args_json == nullptr) {
+        return LIBLIUI_RESULT_INVALID_ARGUMENT;
+    }
+    if (std::strcmp(node, "litty.terminal") != 0 ||
+        std::strcmp(action, "scroll") != 0) {
+        return LIBLIUI_RESULT_UNSUPPORTED;
+    }
+    if (!self->ops.scroll) {
+        return LIBLIUI_RESULT_UNSUPPORTED;
+    }
+    try {
+        const auto args = nlohmann::json::parse(args_json);
+        if (!args.is_object()) {
+            return LIBLIUI_RESULT_INVALID_ARGUMENT;
+        }
+        if (args.empty()) {
+            // AT-SPI DoAction on the action node carries no arguments.
+            return LIBLIUI_RESULT_OK;
+        }
+        LapScrollCommand command{};
+        if (args.contains("delta")) {
+            if (!args["delta"].is_number()) {
+                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            }
+            const auto raw = args["delta"].get<std::int64_t>();
+            command.kind = LapScrollKind::delta;
+            command.delta =
+                static_cast<int>(std::clamp<std::int64_t>(raw, -1000000, 1000000));
+        } else if (args.contains("row")) {
+            if (!args["row"].is_number()) {
+                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            }
+            const auto raw = args["row"].get<std::int64_t>();
+            if (raw < 0) {
+                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            }
+            command.kind = LapScrollKind::row;
+            command.row = static_cast<std::uint64_t>(raw);
+        } else if (args.contains("to")) {
+            if (!args["to"].is_string()) {
+                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            }
+            const std::string to = args["to"].get<std::string>();
+            if (to == "top") {
+                command.kind = LapScrollKind::top;
+            } else if (to == "bottom") {
+                command.kind = LapScrollKind::bottom;
+            } else {
+                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            }
+        } else if (args.contains("type")) {
+            if (!args["type"].is_number() || self->last_geometry.rows == 0) {
+                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            }
+            const int rows = static_cast<int>(self->last_geometry.rows);
+            const int type = static_cast<int>(args["type"].get<std::int64_t>());
+            const std::uint64_t start = json_byte_offset(args, "start");
+            const std::uint64_t end = json_byte_offset(args, "end");
+            const auto clamp_line = [rows](int line) {
+                return std::clamp(line, 0, rows - 1);
+            };
+            const int start_line =
+                clamp_line(line_of_offset(self->last_value, start));
+            const int end_line = clamp_line(
+                end > start ? line_of_offset(self->last_value, end - 1)
+                            : start_line);
+            int target_row = -1;
+            const bool to_point = args.value("to_point", false);
+            if (to_point && self->last_geometry.cell_height > 0.0f) {
+                const double y = args.value("y", 0.0);
+                const double offset =
+                    (y - self->last_geometry.origin_y) /
+                    self->last_geometry.cell_height;
+                target_row = clamp_line(static_cast<int>(std::floor(offset)));
+            }
+            int delta = 0;
+            switch (type) {
+            case 0: // TOP_LEFT
+            case 2: // TOP_EDGE
+                delta = start_line - (target_row >= 0 ? target_row : 0);
+                break;
+            case 1: // BOTTOM_RIGHT
+            case 3: // BOTTOM_EDGE
+                delta = end_line - (target_row >= 0 ? target_row : rows - 1);
+                break;
+            case 4: // LEFT_EDGE: no horizontal scrolling
+            case 5: // RIGHT_EDGE
+                return LIBLIUI_RESULT_OK;
+            case 6: // ANYWHERE: only move if the range is outside the viewport
+                if (target_row >= 0) {
+                    delta = start_line - target_row;
+                } else if (end_line < rows) {
+                    delta = 0;
+                } else {
+                    delta = end_line - (rows - 1);
+                }
+                break;
+            default:
+                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            }
+            if (delta == 0) {
+                return LIBLIUI_RESULT_OK;
+            }
+            command.kind = LapScrollKind::delta;
+            command.delta = delta;
+        } else {
+            return LIBLIUI_RESULT_INVALID_ARGUMENT;
+        }
+        self->ops.scroll(command);
+        return LIBLIUI_RESULT_OK;
     } catch (const std::exception &) {
         return LIBLIUI_RESULT_INVALID_ARGUMENT;
     }
@@ -361,14 +609,13 @@ Lap::~Lap() {
 }
 
 bool Lap::start(std::string_view app_version, std::string_view socket_path,
-                libliui::core::Window &window,
-                std::function<void(std::string_view)> write_pty) {
+                libliui::core::Window &window, LapOps ops) {
     Impl &impl = *impl_;
     if (impl.host != nullptr) {
         return true;
     }
     impl.window = &window;
-    impl.write_pty = std::move(write_pty);
+    impl.ops = std::move(ops);
     impl.app_version.assign(app_version);
     impl.socket_path.assign(socket_path);
 
@@ -415,6 +662,13 @@ bool Lap::start(std::string_view app_version, std::string_view socket_path,
         impl.error = "could not register the LAP input handler";
         return false;
     }
+    const libliui_result action_handler =
+        libliui_agency_world_set_action_handler(
+            impl.world, &Impl::handle_action, &impl);
+    if (action_handler != LIBLIUI_RESULT_OK) {
+        impl.error = "could not register the LAP action handler";
+        return false;
+    }
     const libliui_result render_handler =
         libliui_agency_world_set_render_handler_ex(
             impl.world, &Impl::handle_render, &impl);
@@ -448,9 +702,21 @@ bool Lap::start(std::string_view app_version, std::string_view socket_path,
         "newline (for interactive programs and control keys)";
     write.arguments_json = kWriteArgs;
     write.example_json = "{\"data\":\"\\u0003\"}";
+    static constexpr char kNoArgs[] = "{}";
+    libliui_agency_command_desc status_command{};
+    status_command.struct_size =
+        static_cast<std::uint32_t>(sizeof(status_command));
+    status_command.name = "terminal.status";
+    status_command.description =
+        "Report terminal dimensions, scrollback position, active screen, "
+        "mouse tracking, keyboard flags, cursor and title";
+    status_command.arguments_json = kNoArgs;
+    status_command.example_json = kNoArgs;
     if (libliui_agency_world_add_command(impl.world, &run) !=
             LIBLIUI_RESULT_OK ||
         libliui_agency_world_add_command(impl.world, &write) !=
+            LIBLIUI_RESULT_OK ||
+        libliui_agency_world_add_command(impl.world, &status_command) !=
             LIBLIUI_RESULT_OK) {
         impl.error = "could not register the terminal commands";
         return false;
@@ -577,6 +843,8 @@ void Lap::publish(const Snapshot &snap, const LapGeometry &geometry,
     surface.parent = kWindowNode;
     surface.name = "Terminal";
     surface.description = "Visible terminal screen";
+    surface.actions = kTerminalActions;
+    surface.action_count = 1;
     surface.bounds[0] = geometry.origin_x;
     surface.bounds[1] = geometry.origin_y;
     surface.bounds[2] = geometry.cols * geometry.cell_width;
@@ -604,7 +872,10 @@ void Lap::publish(const Snapshot &snap, const LapGeometry &geometry,
     surface.anchor = caret;
 
     // Only rebuild the node when the projected content or geometry changed.
-    std::string signature = build_value(snap);
+    const std::string value = build_value(snap);
+    impl.last_value = value;
+    impl.last_geometry = geometry;
+    std::string signature = value;
     signature += "\n#title=";
     signature += window_name;
     signature += focused ? "\n#focus=1" : "\n#focus=0";

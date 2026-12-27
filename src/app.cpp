@@ -25,6 +25,8 @@
 #include <libliui/core/window.hpp>
 #include <libliui/unix/unix.hpp>
 
+#include <xkbcommon/xkbcommon-keysyms.h>
+
 #include "keys.hpp"
 #include "lap.hpp"
 #include "terminal.hpp"
@@ -42,6 +44,7 @@ using libliui::core::Color;
 using libliui::core::EventFlag;
 using libliui::core::EventSource;
 using libliui::core::KeyEvent;
+using libliui::core::PointerEvent;
 using libliui::core::Rect;
 using libliui::core::TextStyle;
 using libliui::core::Window;
@@ -84,6 +87,9 @@ public:
 private:
     void on_frame(Canvas &canvas);
     void on_key(const KeyEvent &event);
+    void on_pointer(const PointerEvent &event);
+    void scroll_rows(int delta_rows);
+    void apply_scroll(const LapScrollCommand &command);
     void on_pty_event(EventFlag flags);
     void on_write_timer();
     void drain_pty();
@@ -137,6 +143,7 @@ private:
     float origin_x_ = 0.0f;
     float origin_y_ = 0.0f;
     float scale_ = 1.0f;
+    float scroll_accum_ = 0.0f;
     std::string last_title_;
 };
 
@@ -266,6 +273,16 @@ void LittyApp::on_key(const KeyEvent &event) {
     if (terminal_ == nullptr) {
         return;
     }
+    // Scrollback keys follow the common terminal convention:
+    // Shift+PageUp/PageDown scroll the viewport instead of reaching the shell.
+    if (event.pressed &&
+        (event.mods & libliui::core::modifier_shift) != 0 &&
+        (event.mods & libliui::core::modifier_ctrl) == 0 &&
+        (event.keysym == XKB_KEY_Prior || event.keysym == XKB_KEY_Next)) {
+        const int page = std::max(1, static_cast<int>(rows_) - 1);
+        scroll_rows(event.keysym == XKB_KEY_Prior ? -page : page);
+        return;
+    }
     const auto bytes = terminal_->encode_key(KeyInput{
         .keysym = event.keysym,
         .mods = event.mods,
@@ -277,6 +294,57 @@ void LittyApp::on_key(const KeyEvent &event) {
         queue_pty_write(std::string_view{
             reinterpret_cast<const char *>(bytes.data()), bytes.size()});
     }
+}
+
+void LittyApp::scroll_rows(int delta_rows) {
+    if (terminal_ == nullptr || delta_rows == 0) {
+        return;
+    }
+    terminal_->scroll_rows(delta_rows);
+    if (window_) {
+        (void)window_->request_frame();
+    }
+}
+
+void LittyApp::apply_scroll(const LapScrollCommand &command) {
+    if (terminal_ == nullptr) {
+        return;
+    }
+    switch (command.kind) {
+    case LapScrollKind::delta:
+        terminal_->scroll_rows(command.delta);
+        break;
+    case LapScrollKind::top:
+        terminal_->scroll_to_top();
+        break;
+    case LapScrollKind::bottom:
+        terminal_->scroll_to_bottom();
+        break;
+    case LapScrollKind::row:
+        terminal_->scroll_to_row(command.row);
+        break;
+    }
+    if (window_) {
+        (void)window_->request_frame();
+    }
+}
+
+void LittyApp::on_pointer(const PointerEvent &event) {
+    if (event.type != libliui::core::PointerEventType::scroll ||
+        terminal_ == nullptr) {
+        return;
+    }
+    // libliui reports a wheel notch as 48 logical pixels; 16 pixels per row
+    // makes one notch scroll three rows, and fractional touchpad deltas
+    // accumulate. Positive scroll_y is downward (newer content), the same
+    // sign as the ghostty viewport delta.
+    scroll_accum_ += event.scroll_y;
+    const int rows = static_cast<int>(scroll_accum_ / 16.0f);
+    if (rows == 0) {
+        return;
+    }
+    scroll_accum_ -= static_cast<float>(rows * 16);
+    scroll_rows(rows);
 }
 
 void LittyApp::on_pty_event(EventFlag /*flags*/) {
@@ -596,6 +664,9 @@ int LittyApp::run(const Options &options) {
     Window::Callbacks callbacks;
     callbacks.frame = [this](Canvas &canvas) { on_frame(canvas); };
     callbacks.key = [this](const KeyEvent &event) { on_key(event); };
+    callbacks.pointer = [this](const PointerEvent &event) {
+        on_pointer(event);
+    };
     callbacks.focus = [this](bool focused) {
         focused_ = focused;
         if (window_) {
@@ -615,9 +686,16 @@ int LittyApp::run(const Options &options) {
     window_ = std::make_unique<Window>(std::move(*window));
 
     lap_ = std::make_unique<Lap>();
-    if (!lap_->start(
-            "0.1.0", options.agency_socket, *window_,
-            [this](std::string_view bytes) { queue_pty_write(bytes); })) {
+    LapOps ops;
+    ops.write_pty = [this](std::string_view bytes) { queue_pty_write(bytes); };
+    ops.scroll = [this](const LapScrollCommand &command) {
+        apply_scroll(command);
+    };
+    ops.status = [this] {
+        return terminal_ ? terminal_->status() : TerminalStatus{};
+    };
+    if (!lap_->start("0.1.0", options.agency_socket, *window_,
+                     std::move(ops))) {
         std::fprintf(stderr, "litty: %s\n", lap_->last_error().c_str());
         return 1;
     }

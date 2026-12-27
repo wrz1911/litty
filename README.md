@@ -24,24 +24,29 @@
 - 键盘：经 libghostty-vt KeyEncoder（含 Kitty 键盘协议 flags、app cursor keys、
   modifyOtherKeys）；Tab 补全、方向键/Home/End/F 键、Ctrl/Alt 组合。
 - 窗口标题跟随（OSC 0/2）、resize 重排、光标位置/形状。
+- 滚轮回滚：鼠标滚轮、Shift+PageUp/PageDown、LAP/AT-SPI `scroll` World 动作；
+  `terminal.status` 报告滚动条位置/光标/活动屏幕/键盘模式。
 - LAP（`--agency SOCKET`）：`litty.window` + `litty.terminal`（role=terminal，value/
-  text.rects/caret/anchor）、`input.inject` 键注入、`terminal.run`/`terminal.write`
-  直接 PTY 命令、`render.snapshot`（仅 litty 自己窗口帧，bgra8）。
+  text.rects/caret/anchor）、`scroll` 动作（`delta`/`to`/`row` 以及 AT-SPI
+  的 `type`/`start`/`end`/`to_point`）、`input.inject` 键/指针注入、
+  `terminal.run`/`terminal.write` 直接 PTY 命令、`terminal.status`、
+  `render.snapshot`（仅 litty 自己窗口帧，bgra8）。
 - AT-SPI：同一 World 自动投影（host `atspi_application_name = litty`），终端角色、
-  文本、caret、逐字符几何经真实 AT-SPI 总线验证。
+  文本、caret、逐字符几何、Text 滚动（`ScrollSubstringTo`）经真实 AT-SPI 总线验证。
 
 ## 已验证的兼容性
 
 - fish 4.9.3 + oh-my-posh 33.6.1 启动链（powerline、Nerd 图标、CJK、git/cmake 段、右对齐段）。
 - bash 5.x legacy 键盘模式（Ctrl+C 中断、Tab 补全、上箭头历史）。
-- LAP 驱动：`echo` 输出、Tab 补全、历史、Ctrl+C、标题随 `sleep` 变化、直接 PTY 命令。
+- LAP 驱动：`echo` 输出、Tab 补全、历史、Ctrl+C、标题随 `sleep` 变化、直接 PTY 命令、
+  滚动（`scroll` 动作/滚轮/Shift+PageUp/PageDown/`terminal.status`）。
 - 验证方式：libliui `scripts/lap` 的 `probe`/`call`/`capture` 与 Python AT-SPI 客户端；
   窗口帧通过 LAP `render.snapshot` 获取，不依赖全屏截图。
 
 ## 尚未实现
 
-选择/复制粘贴、滚轮回滚、IME、光标闪烁动画、透明+背景模糊、圆角/阴影/自绘装饰、
-滚动/选区等 World 动作、Agent 独立 PTY 会话、运行期授权审批（当前为开发期 Grant）、
+选择/复制粘贴、IME、光标闪烁动画、透明+背景模糊、圆角/阴影/自绘装饰、
+选区/复制等 World 动作、Agent 独立 PTY 会话、运行期授权审批（当前为开发期 Grant）、
 渲染 PNG/性能验收等。
 
 ## 构建与运行

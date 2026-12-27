@@ -27,7 +27,7 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 | G7 | 字体栅格化策略 | P2 | 固定灰度 + 1/4px 子像素；有 1–4× 超采样 |
 | G8 | 窗口装饰绘制辅助 | P2 | 只有阴影边距 + 透明清屏，无内置装饰绘制 |
 | G9 | 高质量模糊 / backdrop 采样 | P2 | Layer blur 为 9×9 近似；Material 不读 backdrop |
-| G10 | 文本表面语义投影（World / AT-SPI） | P1 · libliui 侧已实现 | 已公开文本表面投影与 terminal 角色（libliui 381a826）；litty 已投影 terminal 节点，经 LAP 快照与真实 AT-SPI 验证；选区/滚动动作与 Orca 端到端待 litty |
+| G10 | 文本表面语义投影（World / AT-SPI） | P1 · libliui 侧已实现 | 已公开文本表面投影与 terminal 角色（libliui 381a826）；litty 已投影 terminal 节点并经 LAP 快照/真实 AT-SPI 验证；2026-12-27 修复只读 terminal 的 AT-SPI 文本滚动（libliui 7a5d7b6），litty 已接入 scroll 动作与 terminal.status；选区动作与 Orca 端到端待 litty |
 | G11 | 主动播报与变更合并（announce / text.changed） | P1 · libliui 侧已实现 | 已公开三层 announce 入口与固定窗口 polite 合并（libliui 36e38e2）；litty 尚未接入播报；Orca/LAP 端到端待验证 |
 
 > **最大架构差异**：无障碍（AT-SPI）与 LAP 同源共 World；G10/G11 是把这项差异发挥出来

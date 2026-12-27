@@ -25,6 +25,27 @@ struct LapGeometry {
     std::uint16_t rows = 0;
 };
 
+enum class LapScrollKind {
+    delta, // relative rows: negative reveals older content (up)
+    top,
+    bottom,
+    row, // absolute scrollbar row offset
+};
+
+struct LapScrollCommand {
+    LapScrollKind kind = LapScrollKind::delta;
+    int delta = 0;
+    std::uint64_t row = 0;
+};
+
+// Host operations the LAP layer calls. All functions run on the application
+// thread from the host tick.
+struct LapOps {
+    std::function<void(std::string_view)> write_pty;
+    std::function<void(const LapScrollCommand &)> scroll;
+    std::function<TerminalStatus()> status;
+};
+
 // The shared World of litty: LAP (agent) and AT-SPI (accessibility) observe
 // and act on the same terminal node. The World is created even without a LAP
 // socket so accessibility works in the default configuration.
@@ -37,8 +58,7 @@ public:
 
     [[nodiscard]] bool start(
         std::string_view app_version, std::string_view socket_path,
-        libliui::core::Window &window,
-        std::function<void(std::string_view)> write_pty);
+        libliui::core::Window &window, LapOps ops);
     [[nodiscard]] bool active() const noexcept;
     [[nodiscard]] bool atspi_available() const noexcept;
 

@@ -354,6 +354,89 @@ void test_key_encoding() {
     CHECK(bytes_to_string(press(XKB_KEY_c, GHOSTTY_MODS_CTRL)) == "\x03");
 }
 
+std::string visible_text(const litty::Snapshot &snap) {
+    std::string out;
+    for (int row = 0; row < snap.rows; ++row) {
+        if (row != 0) {
+            out.push_back('\n');
+        }
+        std::uint32_t next = 0;
+        for (const auto &cell : snap.lines[static_cast<std::size_t>(row)]) {
+            if (cell.text.empty() || cell.style.invisible) {
+                continue;
+            }
+            if (cell.column > next) {
+                out.append(cell.column - next, ' ');
+            }
+            out.append(cell.text);
+            next = static_cast<std::uint32_t>(cell.column) + cell.span;
+        }
+    }
+    return out;
+}
+
+void test_scrollback_and_status() {
+    const litty::Theme theme = litty::default_theme();
+    litty::Terminal terminal(20, 4, theme);
+    std::string content;
+    for (int i = 1; i <= 12; ++i) {
+        content += "line" + std::to_string(i) + "\r\n";
+    }
+    terminal.write(content);
+
+    litty::Snapshot snap = terminal.snapshot();
+    const std::string bottom = visible_text(snap);
+    CHECK(bottom.find("line12") != std::string::npos);
+    CHECK(bottom.find("line1\n") == std::string::npos);
+    CHECK(snap.cursor.in_viewport);
+
+    litty::TerminalStatus status = terminal.status();
+    CHECK(status.cols == 20);
+    CHECK(status.rows == 4);
+    CHECK(status.scrollback_rows > 0);
+    CHECK(status.total_rows >=
+          static_cast<std::uint64_t>(status.rows) + status.scrollback_rows);
+    CHECK(status.scrollbar_len == status.rows);
+    CHECK(status.scrollbar_total >= status.scrollbar_len);
+    CHECK(status.scrollbar_offset + status.scrollbar_len ==
+          status.scrollbar_total);
+    CHECK(!status.alternate_screen);
+    const std::uint64_t bottom_offset = status.scrollbar_offset;
+
+    terminal.scroll_rows(-2);
+    status = terminal.status();
+    CHECK(status.scrollbar_offset + 2 == bottom_offset);
+    snap = terminal.snapshot();
+    CHECK(visible_text(snap) != bottom);
+    CHECK(!snap.cursor.in_viewport);
+
+    terminal.scroll_to_top();
+    status = terminal.status();
+    CHECK(status.scrollbar_offset == 0);
+    snap = terminal.snapshot();
+    CHECK(visible_text(snap).find("line1\n") != std::string::npos);
+    CHECK(!snap.cursor.in_viewport);
+
+    terminal.scroll_to_row(3);
+    status = terminal.status();
+    CHECK(status.scrollbar_offset == 3);
+
+    terminal.scroll_to_bottom();
+    status = terminal.status();
+    CHECK(status.scrollbar_offset == bottom_offset);
+    snap = terminal.snapshot();
+    CHECK(visible_text(snap) == bottom);
+    CHECK(snap.cursor.in_viewport);
+
+    // Scroll intents are harmless when there is no scrollback.
+    litty::Terminal fresh(20, 4, theme);
+    fresh.scroll_rows(-5);
+    litty::TerminalStatus fresh_status = fresh.status();
+    CHECK(fresh_status.scrollbar_offset == 0);
+    CHECK(fresh_status.scrollbar_len == 4);
+    CHECK(fresh_status.scrollbar_total == 4);
+}
+
 } // namespace
 
 int main() {
@@ -369,6 +452,7 @@ int main() {
     test_resize_and_cursor_modes();
     test_keysyms();
     test_key_encoding();
+    test_scrollback_and_status();
     if (failures == 0) {
         std::printf("litty.terminal: all checks passed\n");
         return 0;

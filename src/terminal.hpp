@@ -66,6 +66,25 @@ struct KeyInput {
     std::string_view text{};
 };
 
+// A read-only view of terminal state for observation (LAP status command and
+// scroll-position reporting). Scroll offsets use the scrollbar row space.
+struct TerminalStatus {
+    std::uint16_t cols = 0;
+    std::uint16_t rows = 0;
+    std::uint64_t total_rows = 0;
+    std::uint64_t scrollback_rows = 0;
+    std::uint64_t scrollbar_total = 0;
+    std::uint64_t scrollbar_offset = 0;
+    std::uint64_t scrollbar_len = 0;
+    bool alternate_screen = false;
+    bool mouse_tracking = false;
+    std::uint8_t keyboard_flags = 0;
+    std::uint16_t cursor_x = 0;
+    std::uint16_t cursor_y = 0;
+    bool cursor_visible = false;
+    std::string title{};
+};
+
 // Owns the libghostty-vt terminal state machine, the render-state snapshot
 // handles, and the key encoder. It performs no I/O; the application connects
 // the write-back callback and feeds PTY bytes to write().
@@ -84,6 +103,14 @@ public:
     [[nodiscard]] std::string title() const;
     [[nodiscard]] Snapshot snapshot();
     [[nodiscard]] std::vector<std::uint8_t> encode_key(const KeyInput &input);
+    [[nodiscard]] TerminalStatus status() const;
+
+    // Scroll the viewport through scrollback. Negative rows reveal older
+    // content (up); positive rows move toward the active area (down).
+    void scroll_rows(int delta_rows);
+    void scroll_to_top();
+    void scroll_to_bottom();
+    void scroll_to_row(std::uint64_t row);
 
     // Bytes the terminal wants to send back to the PTY (DA/DSR replies,
     // in-band size reports, ...). Called synchronously during write().
