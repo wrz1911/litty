@@ -19,7 +19,7 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 | 编号 | 缺口 | 优先级 | 现状一句话 |
 |---|---|---|---|
 | G1 | 公开事件源（fd watch + 定时器） | P0 · 已实现 | 已公开 `application_watch_fd` / `add_timer` / `event_source_cancel`（libliui e3a6a4b） |
-| G2 | 持久 PTY 会话形态 | P0 | 只有一次性 `shell_run_pty` |
+| G2 | 持久 PTY 会话形态 | P0 · 已实现 | 已公开 `libliui_unix_pty_session_*` 与 `PtySession`（libliui 6f17712） |
 | G3 | 逐格文本渲染入口与逐字形度量 | P0 | Text API 只有段落 shaping 与整行 measure |
 | G4 | 合成器背景模糊协议 | P1 | 只有透明清屏，无 `ext-background-effect-v1` |
 | G5 | 文字装饰多风格与合成粗斜体 | P1 | 只有单线装饰；斜体不做合成 |
@@ -88,7 +88,13 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 
 ---
 
-## G2. 持久 PTY 会话形态 —— P0
+## G2. 持久 PTY 会话形态 —— P0（已实现）
+
+**状态（2026-12-27）**：已在 libliui 提交 `6f17712` 补齐：
+`libliui_unix_pty_session_*`（start/destroy/fd/pid/resize/signal/reap）与 C++
+`native::PtySession` / `PtySessionOptions` / `PtyExit`；master fd 非阻塞，可接 G1
+`application_watch_fd`。下方保留作缺口历史记录。定向测试 `unix.shell`、
+`unix.abi_symbols`、`unix.abi_headers`、`core.llm_api_index` 通过（未跑全量）。
 
 **现状**
 - `libliui_unix` 有正确 PTY 原语：`posix_openpt(O_RDWR|O_NOCTTY|O_CLOEXEC|O_NONBLOCK)`、
@@ -400,7 +406,7 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 ## 建议的补齐顺序（供讨论，非计划）
 
 1. **G1 事件源** —— 已实现（libliui e3a6a4b）；解锁 PTY 与动画的原生接线。
-2. **G2 持久 PTY 会话** —— 小到中，让终端“能用”。
+2. **G2 持久 PTY 会话** —— 已实现（libliui 6f17712）。
 3. **G3 逐格文本渲染与度量**（含过程绘制框线/块字符）—— 中，最影响“美/正确/性能”；
    先做过样张再定 API；**G10/G11 的投影设计应与 G3 一起确定**。
 4. **G10/G11 文本表面语义投影与播报/变更合并** —— 最大化架构差异（差异化上优先级最高，
