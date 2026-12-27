@@ -27,7 +27,7 @@ wayland-protocols 1.50 / libghostty-vt 1.1.0）的静态分析。
 | G7 | 字体栅格化策略 | P2 | 固定灰度 + 1/4px 子像素；有 1–4× 超采样 |
 | G8 | 窗口装饰绘制辅助 | P2 | 只有阴影边距 + 透明清屏，无内置装饰绘制 |
 | G9 | 高质量模糊 / backdrop 采样 | P2 | Layer blur 为 9×9 近似；Material 不读 backdrop |
-| G10 | 文本表面语义投影（World / AT-SPI） | P1 | 节点字段与映射已有，但缺通用“文本表面→World/AT-SPI”投影模块与 terminal 角色 |
+| G10 | 文本表面语义投影（World / AT-SPI） | P1 · libliui 侧已实现 | 已公开文本表面投影与 terminal 角色（libliui 381a826）；Orca 端到端待 litty |
 | G11 | 主动播报与变更合并（announce / text.changed） | P1 | 公开头未见播报 API；LAP 有 observe.subscribe，但缺通用合并/节流策略 |
 
 > **最大架构差异**：无障碍（AT-SPI）与 LAP 同源共 World；G10/G11 是把这项差异发挥出来
@@ -312,7 +312,21 @@ light/heavy 单线框线字符与 U+2580–U+259F 全部 32 个块元素由几�
 
 ---
 
-## G10. 文本表面语义投影（World / AT-SPI）—— P1（最大架构差异的下沉项）
+## G10. 文本表面语义投影（World / AT-SPI）—— P1（libliui 侧已实现）
+
+**状态（2026-12-27）**：已在 libliui 提交 `381a826` 补齐 libliui 侧：
+`libliui_agency_text_surface_measure/_project/_offset/_position`
+（`include/libliui/agency/text_surface.h`）把可见窗口的 cell 簇投影为 terminal
+World 节点：`value` 以 `\n` 连接行、逐码点 `text.rects`（宽字符/组合/emoji
+簇共享跨列矩形，补位空格每列一个，换行为行尾零宽矩形）、`caret`/`anchor` 为
+UTF-8 字节偏移（须在码点边界），并提供 cell ↔ 字节偏移双向映射。
+节点固定 `role="terminal"`、置 `HAS_TEXT`、默认只读；上限 16 MiB / 4,194,304
+码点 / 列 1,048,575，只投影可见窗口。角色 `terminal` 已贯通
+`LIBLIUI_UI_A11Y_ROLE_TERMINAL` 与 AT-SPI role 60。定向测试
+`agency.text_surface` 覆盖几何/校验/滚动/重复发布；`agency.atspi` 用投影生成
+Terminal，经真实 AT-SPI 总线验证 terminal 角色、宽/组合字符矩形、caret/选区与
+文本内容（验证通过，未跑全量）。**仍待**：litty 中的 Orca 真实读屏端到端与
+大文本性能验收。下方保留原缺口记录作背景。
 
 **现状**
 - libliui 的 AT-SPI 桥已能把 World 节点的 role/state/value、caret/anchor、actions 与
@@ -335,11 +349,12 @@ light/heavy 单线框线字符与 U+2580–U+259F 全部 32 个块元素由几�
 **建议（下沉到 libliui 通用能力）**
 - 提供通用的文本表面投影辅助（例如放在 `libliui_agency`）：输入“可见行文本 +
   每码点矩形 + 光标/选区 + 动作名”，输出 World 节点描述与增量更新策略。
+  **已实现**（libliui 381a826）。
 - 角色表补 `terminal`（AT-SPI2 有该角色 `ATSPI_ROLE_TERMINAL`，
   [atspi-constants.h](/usr/include/at-spi-2.0/atspi/atspi-constants.h:1575)），
-  或明确用 `text_area` 的等价语义并实测读屏器行为。
+  或明确用 `text_area` 的等价语义并实测读屏器行为。**已实现** terminal 角色。
 - 与 G3 一起定 geometry 契约：cell ↔ 码点 ↔ 像素矩形；单元测试覆盖宽字符、组合字符、emoji、
-  选区偏移和滚动后的值更新。
+  选区偏移和滚动后的值更新。**已实现并测试**（宽/组合/emoji/滚动/偏移往返）。
 
 **验收**
 - Orca 能读出屏幕文本、光标位置与选区；键盘移动/选择有正确反馈；大文本不阻塞；
@@ -421,8 +436,8 @@ light/heavy 单线框线字符与 U+2580–U+259F 全部 32 个块元素由几�
 2. **G2 持久 PTY 会话** —— 已实现（libliui 6f17712）。
 3. **G3 逐格文本渲染与度量** —— 已实现（libliui 33c503c、408c1f0，含过程绘制框线/块字符）；
    **G10/G11 的投影设计应与 G3 一起确定**。
-4. **G10/G11 文本表面语义投影与播报/变更合并** —— 最大化架构差异（差异化上优先级最高，
-   实现上依赖 G3 的几何映射）。
+4. **G10/G11 文本表面语义投影与播报/变更合并** —— G10 的 libliui 侧已实现
+   （libliui 381a826；Orca 端到端待 litty）；**G11 播报/变更合并仍待做**。
 5. **G4 背景模糊协议** —— 小，观感提升大。
 6. **G5 装饰/合成粗斜、G6 color-scheme** —— 中/小，逐步打磨。
 7. **G7–G9** —— 按样张与实际需要决定。
