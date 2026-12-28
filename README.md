@@ -133,3 +133,13 @@ qdbus6 org.kde.KWin /KWin reconfigure
 > 还没做：设置 / 配置界面（浅色主题、跟随系统开关留待后期）、DSH/Node LAP 客户端。
 
 <div align="center"><sub>MIT · Wayland + Vulkan · made with care.</sub></div>
+
+---
+
+**立场声明：关于 AI 使用与 Anthropic**
+
+本项目欢迎开放地学习、使用、修改与分发，也欢迎作为开放研究与训练材料；现有 MIT 许可证不变。
+
+本项目维护者（wrz1911 / 地天泰）反对 Anthropic 近期成批收购并销毁实体书用于 AI 训练、同时限制外部用户开展 LLM 预训练研究却对自身内部模型豁免的做法，也不欢迎 Anthropic 及其关联方使用本项目内容进行训练、评估、蒸馏或类似用途。相关社区讨论与许可证见 [MITNC（MIT + NO CLAUDE）](https://github.com/the-shop/mitnc)。
+
+> 本段仅为维护者的立场声明，不是许可证的附加条件，也不改变 MIT 许可证授予任何人的权利。
