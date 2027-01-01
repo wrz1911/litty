@@ -27,6 +27,8 @@ fish + oh-my-posh（kushal）· fastfetch · 底部状态栏「Agent 正在操�
 
 ---
 
+> **Gitee 代码镜像**：本项目的 Gitee 同名仓库 [wrz1911/litty](https://gitee.com/wrz1911/litty) 仅为**纯代码镜像与托管备份**，代码自动同步自 [GitHub 主仓](https://github.com/wrz1911/litty)，以 GitHub 为准。Gitee 侧**不支持 Pull Request（不合并代码）**；Issues 与 Wiki 可照常使用，维护者会定期查看，但**所有问题处理与代码修改均在 GitHub 主仓进行**，完成后自动同步回本镜像仓库。
+
 ## 为什么是 litty
 
 ### 🪟 原生，是第一眼质感
