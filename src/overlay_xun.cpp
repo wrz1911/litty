@@ -386,6 +386,81 @@ bool OverlayXun::solve_settings(const OverlayInputs &in, float max_w,
     return true;
 }
 
+bool OverlayXun::solve_paste_confirm(int line_count, const std::string &preview,
+                                     const OverlayInputs &in, float max_w,
+                                     float max_h) {
+    plan_.reset();
+    if (!impl_->engine) {
+        return false;
+    }
+    json title = make_text("pc_title", "粘贴多行内容？", "title", "text", true);
+    json desc = make_text("pc_desc",
+                          "将发送 " + std::to_string(line_count) +
+                              " 行内容到当前终端。",
+                          "body", "text_dim", true);
+    json prev_text = make_text("pc_preview_text", preview, "caption", "text", true);
+    prev_text["layout"]["wrap"] = true;
+    json preview_box = {
+        {"id", "pc_preview_box"},
+        {"kind", "column"},
+        {"layout", {{"width", size_fill()}, {"height", size_hug()}, {"padding", 10}}},
+        {"style", {{"radius", 8.0}, {"fill", "surface"}}},
+        {"children", json::array({prev_text})}};
+    json ok_lbl = make_text("lbl:paste:ok", "粘贴", "body", "on_accent", true);
+    ok_lbl["style"]["text_align"] = "center";
+    json ok_btn = {
+        {"id", "paste:ok"},
+        {"kind", "row"},
+        {"layout", {{"width", size_fixed(78.0f)}, {"height", size_fixed(32.0f)},
+                    {"align_y", "center"}}},
+        {"style", {{"radius", 8.0}, {"fill", "accent"}}},
+        {"children", json::array({ok_lbl})}};
+    json cancel_lbl = make_text("lbl:paste:cancel", "取消", "body", "text", true);
+    cancel_lbl["style"]["text_align"] = "center";
+    json cancel_btn = {
+        {"id", "paste:cancel"},
+        {"kind", "row"},
+        {"layout", {{"width", size_fixed(78.0f)}, {"height", size_fixed(32.0f)},
+                    {"align_y", "center"}}},
+        {"style", {{"radius", 8.0}, {"fill", "surface"}}},
+        {"state", in.hover_id == "paste:cancel" ? "hover" : "none"},
+        {"state_style", {{"hover", {{"custom_fill", "menu_hover"}}}}},
+        {"children", json::array({cancel_lbl})}};
+    json hint = make_text("pc_hint", "Enter 粘贴 · Esc 取消", "caption", "text_dim", true);
+    json bottom_row = {
+        {"id", "pc_buttons"},
+        {"kind", "row"},
+        {"layout", {{"width", size_fill()}, {"height", size_hug()},
+                    {"gap", 8}, {"align_y", "center"}}},
+        {"children", json::array({hint, cancel_btn, ok_btn})}};
+    json root = {{"id", "paste_confirm_root"},
+                 {"kind", "column"},
+                 {"role", "panel"},
+                 {"layout", {{"width", size_fixed(440.0f)}, {"height", size_hug()},
+                             {"padding", {{"left", 20}, {"right", 20}, {"top", 18}, {"bottom", 18}}},
+                             {"gap", 12}}},
+                 {"style", {{"custom_fill", "menu_glass"}, {"border", "line"},
+                            {"border_width", 1.0}, {"radius", 14.0}}},
+                 {"children", json::array({title, desc, preview_box, bottom_row})}};
+    auto scene = libliui::xun::json::scene_from_json(
+        json{{"revision", 3}, {"root", root}}.dump());
+    if (!scene) {
+        std::fprintf(stderr, "litty: xun paste-confirm JSON parse failed: %s (%s)\n",
+                     scene.error().message.c_str(), scene.error().path.c_str());
+        return false;
+    }
+    auto theme = make_xun_theme(in.light_theme);
+    if (!theme) {
+        return false;
+    }
+    auto plan = impl_->engine->solve(*theme, *scene, {max_w, max_h});
+    if (!plan) {
+        return false;
+    }
+    plan_.emplace(std::move(*plan));
+    return true;
+}
+
 void OverlayXun::draw(libliui_core_canvas *canvas, float ox, float oy,
                       const OverlayInputs &in) const {
     if (!canvas || !plan_) {
@@ -454,7 +529,7 @@ std::string OverlayXun::hit_id(float sx, float sy, float ox, float oy,
     }
     // hit.chain is deepest-first ([label, row, root]); find the business id.
     static constexpr const char *prefixes[] = {
-        "item:", "theme:", "sw:", "fs:", "st:"};
+        "item:", "theme:", "sw:", "fs:", "st:", "paste:"};
     for (const std::string &id : hit.chain) {
         for (const char *p : prefixes) {
             const std::size_t len = std::char_traits<char>::length(p);
@@ -476,7 +551,7 @@ OverlayXun::control_boxes() const {
     std::function<void(const libliui::xun::SolvedNode &)> visit =
         [&](const libliui::xun::SolvedNode &n) {
             static constexpr const char *prefixes[] = {
-                "item:", "theme:", "sw:", "fs:", "st:"};
+                "item:", "theme:", "sw:", "fs:", "st:", "paste:"};
             for (const char *p : prefixes) {
                 if (n.id.rfind(p, 0) == 0) {
                     // Skip inner label/value subtexts that share fs:val-like ids?

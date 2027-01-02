@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -178,6 +179,25 @@ public:
     // through the write-back callback (unsafe control bytes are stripped).
     [[nodiscard]] bool paste(std::string_view text);
 
+    // Native scrollback search backed by libghostty-vt ghostty_search_*.
+    struct SearchSummary {
+        std::size_t total = 0;
+        std::optional<std::size_t> selected; // newest-first index (0 = newest)
+    };
+    struct SearchHighlight {
+        std::uint16_t row = 0;
+        std::uint16_t start_col = 0;
+        std::uint16_t end_col = 0; // inclusive
+        bool selected = false;
+    };
+    void set_search(std::string_view query);
+    void clear_search();
+    void search_next();
+    void search_prev();
+    [[nodiscard]] bool search_active() const;
+    [[nodiscard]] SearchSummary search_summary();
+    [[nodiscard]] std::vector<SearchHighlight> search_highlights();
+
     // Bytes the terminal wants to send back to the PTY (DA/DSR replies,
     // in-band size reports, ...). Called synchronously during write().
     void set_write_pty(std::function<void(std::string_view)> callback);
@@ -187,6 +207,7 @@ private:
                                    const std::uint8_t *data, std::size_t len);
     void apply_theme_colors();
 
+    GhosttySearch search_ = nullptr;
     GhosttyTerminal terminal_ = nullptr;
     GhosttyRenderState render_state_ = nullptr;
     GhosttyRenderStateRowIterator row_iterator_ = nullptr;

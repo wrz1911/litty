@@ -215,6 +215,14 @@ private:
     void apply_settings_now();
     void sync_color_scheme_watch();
     void draw_top_bar_tooltip(Canvas &canvas);
+    void open_search_bar();
+    void close_search_bar();
+    void run_search_step(int direction);
+    void draw_search_bar(Canvas &canvas);
+    [[nodiscard]] bool handle_search_pointer(const PointerEvent &event);
+    void confirm_paste_now();
+    void cancel_paste_now();
+    void sync_primary_selection();
     void request_exit(int exit_code);
     void fail(const char *message);
     void flush_window_size();
@@ -274,7 +282,7 @@ private:
     // Tab strip scrolling & hover-reveal "+" animation state.
     float tab_scroll_current_ = 0.0f;
     float tab_scroll_target_ = 0.0f;
-    float plus_alpha_ = 0.0f;
+    float plus_alpha_ = 0.58f;
     float plus_scale_ = 0.85f;
     bool pointer_over_plus_ = false;
     bool pointer_in_window_ = false;
@@ -300,6 +308,14 @@ private:
     float switch_blur_anim_ = 1.0f;
     float switch_blink_anim_ = 1.0f;
     std::optional<EventSource> color_scheme_watch_;
+
+    // Compact find bar & multi-line paste confirmation state.
+    bool search_bar_open_ = false;
+    std::string search_query_;
+    bool paste_confirm_open_ = false;
+    std::string pending_paste_text_;
+    std::string paste_confirm_preview_;
+    int paste_confirm_lines_ = 0;
 
     // Applied pointer cursor shape cache.
     libliui::core::Cursor applied_cursor_ = libliui::core::Cursor::arrow;
@@ -529,6 +545,16 @@ void LittyApp::on_key(const KeyEvent &event) {
         }
         return;
     }
+    if (paste_confirm_open_) {
+        if (event.pressed) {
+            if (event.keysym == XKB_KEY_Return || event.keysym == XKB_KEY_KP_Enter) {
+                confirm_paste_now();
+            } else if (event.keysym == XKB_KEY_Escape) {
+                cancel_paste_now();
+            }
+        }
+        return;
+    }
     if (settings_open_) {
         if (event.pressed && event.keysym == XKB_KEY_Escape) {
             close_settings();
@@ -592,6 +618,64 @@ void LittyApp::on_key(const KeyEvent &event) {
         default:
             close_context_menu();
             break;
+        }
+    }
+    // Ctrl+Shift+F toggles the compact find bar.
+    const bool k_shift = (event.mods & libliui::core::modifier_shift) != 0;
+    const bool k_ctrl = (event.mods & libliui::core::modifier_ctrl) != 0;
+    const bool k_alt = (event.mods & libliui::core::modifier_alt) != 0;
+    const bool k_super = (event.mods & libliui::core::modifier_super) != 0;
+    if (event.pressed && k_ctrl && k_shift && !k_alt && !k_super &&
+        (event.keysym == XKB_KEY_F || event.keysym == XKB_KEY_f)) {
+        if (search_bar_open_) close_search_bar(); else open_search_bar();
+        return;
+    }
+    if (search_bar_open_) {
+        if (!event.pressed) {
+            return;
+        }
+        if (event.keysym == XKB_KEY_Escape) {
+            close_search_bar();
+            return;
+        }
+        if (event.keysym == XKB_KEY_Return || event.keysym == XKB_KEY_KP_Enter) {
+            run_search_step(k_shift ? -1 : 1);
+            return;
+        }
+        if (event.keysym == XKB_KEY_Down || event.keysym == XKB_KEY_Up) {
+            run_search_step(event.keysym == XKB_KEY_Down ? 1 : -1);
+            return;
+        }
+        if (event.keysym == XKB_KEY_BackSpace) {
+            if (!search_query_.empty()) {
+                search_query_.pop_back();
+                while (!search_query_.empty() &&
+                       (static_cast<unsigned char>(search_query_.back()) & 0xc0u) == 0x80u) {
+                    search_query_.pop_back();
+                }
+                if (Session *s = active_session(); s != nullptr && s->terminal != nullptr) {
+                    s->terminal->set_search(search_query_);
+                }
+                if (window_) (void)window_->request_frame();
+            }
+            return;
+        }
+        if (!k_ctrl && !k_alt && !k_super && !event.text.empty()) {
+            std::string clean;
+            for (unsigned char ch : event.text) {
+                if (ch >= 0x20 && ch != 0x7f) clean.push_back(static_cast<char>(ch));
+            }
+            if (!clean.empty()) {
+                search_query_ += clean;
+                if (search_query_.size() > 512) {
+                    search_query_.resize(512);
+                }
+                if (Session *s = active_session(); s != nullptr && s->terminal != nullptr) {
+                    s->terminal->set_search(search_query_);
+                }
+                if (window_) (void)window_->request_frame();
+            }
+            return;
         }
     }
     // Alt+1..8 switch to tab N, Alt+9 switch to last tab (Firefox convention).
@@ -679,6 +763,9 @@ void LittyApp::on_key(const KeyEvent &event) {
             (void)window_->request_frame();
         }
     }
+    if (search_bar_open_) {
+        return;
+    }
     const auto bytes = terminal_->encode_key(KeyInput{
         .keysym = event.keysym,
         .mods = event.mods,
@@ -757,6 +844,39 @@ void LittyApp::on_pointer(const PointerEvent &event) {
     update_pointer_hover(event);
 
     if (window_ == nullptr) {
+        return;
+    }
+
+    // 0. Multi-line paste confirmation modal has highest pointer priority.
+    if (paste_confirm_open_) {
+        if (event.type == PointerEventType::move ||
+            event.type == PointerEventType::enter) {
+            bool inside = false;
+            const std::string hid = xun_overlay_.hit_id(
+                event.x, event.y, overlay_ox_, overlay_oy_, inside);
+            if (hid != menu_hover_id_) {
+                menu_hover_id_ = hid;
+                refresh_overlay_plan();
+            }
+            (void)window_->set_cursor(hid.rfind("paste:", 0) == 0
+                                          ? libliui::core::Cursor::pointer
+                                          : libliui::core::Cursor::arrow);
+            (void)window_->request_frame();
+            return;
+        }
+        if (press) {
+            bool inside = false;
+            const std::string hid = xun_overlay_.hit_id(
+                event.x, event.y, overlay_ox_, overlay_oy_, inside);
+            if (!inside || hid == "paste:cancel") {
+                cancel_paste_now();
+                return;
+            }
+            if (left && hid == "paste:ok") {
+                confirm_paste_now();
+                return;
+            }
+        }
         return;
     }
 
@@ -975,6 +1095,9 @@ void LittyApp::on_pointer(const PointerEvent &event) {
     if (pending_authorization_) {
         return;
     }
+    if (handle_search_pointer(event)) {
+        return;
+    }
 
     Session *session = active_session();
     if (session == nullptr || session->terminal == nullptr) {
@@ -1145,6 +1268,9 @@ void LittyApp::on_pointer(const PointerEvent &event) {
             select_anchor_col_ = column;
             (void)terminal_->select_range(row, column, row, column);
         }
+        if (event.click_count >= 2) {
+            sync_primary_selection();
+        }
         if (window_) {
             (void)window_->request_frame();
         }
@@ -1160,6 +1286,7 @@ void LittyApp::on_pointer(const PointerEvent &event) {
                event.button == libliui::core::PointerButton::left &&
                selecting_) {
         selecting_ = false;
+        sync_primary_selection();
         if (window_) {
             (void)window_->request_frame();
         }
@@ -1209,7 +1336,62 @@ void LittyApp::on_paste(const PasteEvent &event) {
     if (session == nullptr || session->terminal == nullptr) {
         return;
     }
-    if (pending_authorization_) {
+    if (pending_authorization_ || settings_open_) {
+        return;
+    }
+    if (search_bar_open_) {
+        std::string clean;
+        for (unsigned char ch : event.text) {
+            if ((ch >= 0x20 && ch != 0x7f) || ch >= 0x80) {
+                clean.push_back(static_cast<char>(ch));
+            }
+        }
+        if (!clean.empty()) {
+            search_query_ += clean;
+            if (search_query_.size() > 512) search_query_.resize(512);
+            if (session->terminal != nullptr) {
+                session->terminal->set_search(search_query_);
+            }
+        }
+        if (window_) (void)window_->request_frame();
+        return;
+    }
+    if (event.text.empty()) {
+        return;
+    }
+    std::string_view body = event.text;
+    while (!body.empty() && (body.back() == '\n' || body.back() == '\r')) {
+        body.remove_suffix(1);
+    }
+    if (!body.empty() &&
+        (body.find('\n') != std::string_view::npos ||
+         body.find('\r') != std::string_view::npos)) {
+        paste_confirm_open_ = true;
+        pending_paste_text_.assign(event.text);
+        int lines = 1;
+        for (char c : body) {
+            if (c == '\n') ++lines;
+        }
+        paste_confirm_lines_ = lines;
+        std::string prev;
+        int kept_lines = 1;
+        for (unsigned char ch : body) {
+            if (prev.size() >= 200) break;
+            if (ch == '\n') {
+                if (kept_lines >= 4) break;
+                ++kept_lines;
+                prev.push_back('\n');
+            } else if (ch >= 0x20 || ch == '\t') {
+                prev.push_back(static_cast<char>(ch));
+            }
+        }
+        if (body.size() > prev.size()) {
+            prev += "\n…";
+        }
+        paste_confirm_preview_ = prev;
+        menu_hover_id_.clear();
+        refresh_overlay_plan();
+        if (window_) (void)window_->request_frame();
         return;
     }
     if (session->terminal->paste(event.text) && window_) {
@@ -1224,7 +1406,24 @@ void LittyApp::on_text_input(const TextInputEvent &event) {
     }
     auto &preedit_ = session->preedit;
     auto &preedit_cursor_ = session->preedit_cursor;
-    if (pending_authorization_) {
+    if (pending_authorization_ || paste_confirm_open_ || settings_open_) {
+        return;
+    }
+    if (search_bar_open_) {
+        std::string clean;
+        for (unsigned char ch : event.commit) {
+            if ((ch >= 0x20 && ch != 0x7f) || ch >= 0x80) {
+                clean.push_back(static_cast<char>(ch));
+            }
+        }
+        if (!clean.empty()) {
+            search_query_ += clean;
+            if (search_query_.size() > 512) search_query_.resize(512);
+            session->terminal->set_search(search_query_);
+        }
+        session->preedit.clear();
+        session->preedit_cursor = -1;
+        if (window_) (void)window_->request_frame();
         return;
     }
     const std::uint32_t delete_before =
@@ -1413,6 +1612,9 @@ void LittyApp::activate_session(std::size_t index) {
     ensure_tab_visible(index);
     if (Session *current = active_session(); current != nullptr) {
         current->blink_phase = true;
+        if (search_bar_open_ && !search_query_.empty() && current->terminal != nullptr) {
+            current->terminal->set_search(search_query_);
+        }
     }
     if (window_) {
         (void)window_->request_frame();
@@ -1510,6 +1712,9 @@ Session *LittyApp::add_session(bool activate, std::string node_id,
     if (activate) {
         active_ = sessions_.size() - 1;
         ensure_active_tab_visible();
+        if (search_bar_open_ && !search_query_.empty() && raw->terminal != nullptr) {
+            raw->terminal->set_search(search_query_);
+        }
     }
     clamp_tab_scroll();
     if (window_) {
@@ -1532,8 +1737,8 @@ LittyApp::TabStripMetrics LittyApp::tab_strip_metrics() const {
     TabStripMetrics m{};
     const float control = theme_.control_width;
     const float minimize_left = window_width_ - 3.0f * control;
-    m.plus_x = std::max(0.0f, minimize_left - kPlusSlotWidth);
-    const float avail0 = std::max(0.0f, m.plus_x - kTabStartInset);
+    const float right_plus_x = std::max(0.0f, minimize_left - kPlusSlotWidth);
+    const float avail0 = std::max(0.0f, right_plus_x - kTabStartInset);
     const std::size_t count = sessions_.size();
     const float count_f = count > 0 ? static_cast<float>(count) : 1.0f;
     const float ideal = count > 0
@@ -1544,13 +1749,16 @@ LittyApp::TabStripMetrics LittyApp::tab_strip_metrics() const {
     const float content_w = count > 0 ? count_f * m.slot_width - kTabGap : 0.0f;
     m.overflow = content_w > avail0 + 0.5f;
     if (m.overflow) {
+        m.plus_x = right_plus_x;
         m.clip_x = kArrowSlotWidth;
         m.prev_btn_x = 0.0f;
-        m.next_btn_x = m.plus_x - kArrowSlotWidth;
+        m.next_btn_x = right_plus_x - kArrowSlotWidth;
         m.clip_right = m.next_btn_x;
         const float clip_w = std::max(0.0f, m.clip_right - m.clip_x);
         m.max_scroll = std::max(0.0f, content_w - clip_w);
     } else {
+        // "+" sits right after the last tab, clearly visible in context.
+        m.plus_x = std::min(right_plus_x, kTabStartInset + content_w + 6.0f);
         m.clip_x = kTabStartInset;
         m.prev_btn_x = 0.0f;
         m.next_btn_x = 0.0f;
@@ -1728,12 +1936,12 @@ void LittyApp::ensure_ui_anim_timer() {
 }
 
 void LittyApp::tick_ui_anim() {
-    const float target_alpha = pointer_over_plus_ ? 1.0f : 0.0f;
+    const float target_alpha = pointer_over_plus_ ? 1.0f : 0.58f;
     plus_alpha_ += (target_alpha - plus_alpha_) * 0.28f;
     if (std::abs(target_alpha - plus_alpha_) < 0.01f) {
         plus_alpha_ = target_alpha;
     }
-    plus_scale_ = 0.85f + 0.15f * plus_alpha_;
+    plus_scale_ = 0.92f + 0.14f * plus_alpha_;
 
     tab_scroll_current_ +=
         (tab_scroll_target_ - tab_scroll_current_) * 0.32f;
@@ -1768,7 +1976,7 @@ void LittyApp::ui_anim_stop_task(void *userdata) {
         return;
     }
     self->ui_anim_stop_posted_ = false;
-    const float target_alpha = self->pointer_over_plus_ ? 1.0f : 0.0f;
+    const float target_alpha = self->pointer_over_plus_ ? 1.0f : 0.58f;
     const bool plus_done = std::abs(self->plus_alpha_ - target_alpha) < 1e-6f;
     const float blur_t = self->settings_.blur ? 1.0f : 0.0f;
     const float blink_t = self->settings_.cursor_blink ? 1.0f : 0.0f;
@@ -1889,6 +2097,15 @@ OverlayInputs LittyApp::current_overlay_inputs() const {
 
 void LittyApp::refresh_overlay_plan() {
     const OverlayInputs in = current_overlay_inputs();
+    if (paste_confirm_open_) {
+        if (xun_overlay_.solve_paste_confirm(
+                paste_confirm_lines_, paste_confirm_preview_, in,
+                window_width_, window_height_)) {
+            overlay_ox_ = std::floor((window_width_ - xun_overlay_.width()) * 0.5f);
+            overlay_oy_ = std::floor((window_height_ - xun_overlay_.height()) * 0.5f);
+        }
+        return;
+    }
     if (settings_open_) {
         if (xun_overlay_.solve_settings(in, window_width_, window_height_)) {
             overlay_ox_ = std::floor((window_width_ - xun_overlay_.width()) * 0.5f);
@@ -1908,7 +2125,7 @@ void LittyApp::refresh_overlay_plan() {
 }
 
 void LittyApp::draw_overlay(Canvas &canvas) {
-    if (context_menu_open_ || settings_open_) {
+    if (context_menu_open_ || settings_open_ || paste_confirm_open_) {
         xun_overlay_.draw(canvas.native_handle(), overlay_ox_, overlay_oy_,
                           current_overlay_inputs());
     }
@@ -2059,6 +2276,192 @@ void LittyApp::sync_color_scheme_watch() {
     if (watch) {
         color_scheme_watch_.emplace(std::move(*watch));
     }
+}
+
+void LittyApp::open_search_bar() {
+    search_bar_open_ = true;
+    if (window_) (void)window_->request_frame();
+}
+
+void LittyApp::close_search_bar() {
+    search_bar_open_ = false;
+    search_query_.clear();
+    for (auto &s : sessions_) {
+        if (s->terminal != nullptr) {
+            s->terminal->clear_search();
+        }
+    }
+    if (window_) (void)window_->request_frame();
+}
+
+void LittyApp::run_search_step(int direction) {
+    Session *s = active_session();
+    if (s == nullptr || s->terminal == nullptr) {
+        return;
+    }
+    if (search_query_.empty()) {
+        if (window_) (void)window_->request_frame();
+        return;
+    }
+    if (!s->terminal->search_active()) {
+        s->terminal->set_search(search_query_);
+    } else if (direction >= 0) {
+        s->terminal->search_next();
+    } else {
+        s->terminal->search_prev();
+    }
+    if (window_) (void)window_->request_frame();
+}
+
+void LittyApp::sync_primary_selection() {
+    Session *s = active_session();
+    if (s == nullptr || s->terminal == nullptr || window_ == nullptr ||
+        !s->terminal->has_selection()) {
+        return;
+    }
+    const std::string text = s->terminal->selected_text();
+    if (!text.empty()) {
+        (void)window_->copy_text_primary(text);
+    }
+}
+
+void LittyApp::confirm_paste_now() {
+    const std::string text = pending_paste_text_;
+    paste_confirm_open_ = false;
+    pending_paste_text_.clear();
+    paste_confirm_preview_.clear();
+    paste_confirm_lines_ = 0;
+    menu_hover_id_.clear();
+    if (Session *s = active_session(); s != nullptr && s->terminal != nullptr &&
+        !text.empty()) {
+        (void)s->terminal->paste(text);
+    }
+    if (window_) (void)window_->request_frame();
+}
+
+void LittyApp::cancel_paste_now() {
+    paste_confirm_open_ = false;
+    pending_paste_text_.clear();
+    paste_confirm_preview_.clear();
+    paste_confirm_lines_ = 0;
+    menu_hover_id_.clear();
+    if (window_) (void)window_->request_frame();
+}
+
+void LittyApp::draw_search_bar(Canvas &canvas) {
+    if (!search_bar_open_ || window_width_ <= 0.0f) {
+        return;
+    }
+    const float sw = 396.0f;
+    const float sh = 38.0f;
+    const float sx = std::max(8.0f, window_width_ - sw - 14.0f);
+    const float sy = theme_.top_bar_height + 8.0f;
+    const Color bg = active_light_theme_
+        ? to_color(Rgb{248, 250, 252}, 1.0f)
+        : to_color(Rgb{32, 37, 45}, 1.0f);
+    (void)canvas.draw_shadow(Rect{sx, sy, sw, sh},
+                             Color{0.0f, 0.0f, 0.0f, 0.35f}, 10.0f, 14.0f);
+    (void)canvas.fill_rect(Rect{sx, sy, sw, sh}, bg, 10.0f);
+    (void)canvas.stroke_rect(Rect{sx, sy, sw, sh},
+                             to_color(theme_.foreground, 0.16f), 10.0f, 1.0f);
+
+    TextStyle lbl{};
+    lbl.size = std::max(11.0f, theme_.font_size - 2.5f);
+    lbl.color = to_color(theme_.foreground, 0.58f);
+    lbl.line_height = 22.0f;
+    TextStyle txt = lbl;
+    txt.color = to_color(theme_.foreground, 0.95f);
+    (void)canvas.draw_text(sx + 14.0f, sy + 25.0f, "查找", lbl);
+
+    std::string shown = search_query_;
+    const float max_tw = 190.0f;
+    const auto measure = [&](const std::string &s) {
+        auto m = canvas.measure_text(s, txt);
+        return m ? *m : 0.0f;
+    };
+    while (!shown.empty() && measure(shown) > max_tw) {
+        shown.erase(0, 1);
+        while (!shown.empty() &&
+               (static_cast<unsigned char>(shown[0]) & 0xc0u) == 0x80u) {
+            shown.erase(0, 1);
+        }
+    }
+    const float tw = measure(shown);
+    (void)canvas.draw_text(sx + 52.0f, sy + 25.0f, shown, txt);
+    if (focused_) {
+        (void)canvas.fill_rect(
+            Rect{sx + 53.0f + tw, sy + 10.0f, 1.8f, 18.0f},
+            to_color(theme_.cursor, 0.95f));
+    }
+
+    std::string count_text;
+    if (!search_query_.empty() && active_session() &&
+        active_session()->terminal != nullptr) {
+        const auto sum = active_session()->terminal->search_summary();
+        if (sum.total == 0) {
+            count_text = "0/0";
+        } else {
+            const std::size_t idx = sum.selected.value_or(0) + 1;
+            count_text = std::to_string(idx) + "/" + std::to_string(sum.total);
+        }
+    }
+    TextStyle cnt = lbl;
+    cnt.color = to_color(theme_.foreground,
+                         count_text == "0/0" ? 0.42f : 0.78f);
+    (void)canvas.draw_text(sx + sw - 140.0f, sy + 25.0f, count_text, cnt);
+
+    const float bx_up = sx + sw - 106.0f;
+    const float bx_dn = sx + sw - 72.0f;
+    const float bx_close = sx + sw - 38.0f;
+    const float boxes[3] = {bx_up, bx_dn, bx_close};
+    const char *labels[3] = {"↑", "↓", "×"};
+    for (int i = 0; i < 3; ++i) {
+        const bool hov = pointer_in_window_ &&
+            pointer_x_ >= boxes[i] && pointer_x_ < boxes[i] + 34.0f &&
+            pointer_y_ >= sy && pointer_y_ < sy + sh;
+        if (hov) {
+            (void)canvas.fill_rect(
+                Rect{boxes[i] + 2.0f, sy + 5.0f, 30.0f, 28.0f},
+                to_color(theme_.cursor, 0.18f), 6.0f);
+        }
+        TextStyle bs = txt;
+        bs.size = std::max(12.0f, theme_.font_size - 1.5f);
+        (void)canvas.draw_text(boxes[i] + 10.0f, sy + 25.0f, labels[i], bs);
+    }
+}
+
+bool LittyApp::handle_search_pointer(const PointerEvent &event) {
+    if (!search_bar_open_) {
+        return false;
+    }
+    const float sw = 396.0f;
+    const float sh = 38.0f;
+    const float sx = std::max(8.0f, window_width_ - sw - 14.0f);
+    const float sy = theme_.top_bar_height + 8.0f;
+    if (event.x < sx || event.x >= sx + sw || event.y < sy || event.y >= sy + sh) {
+        return false;
+    }
+    using libliui::core::PointerEventType;
+    if (event.type == PointerEventType::press &&
+        event.button == libliui::core::PointerButton::left) {
+        const float bx_up = sx + sw - 106.0f;
+        const float bx_dn = sx + sw - 72.0f;
+        const float bx_close = sx + sw - 38.0f;
+        if (event.x >= bx_close) {
+            close_search_bar();
+            return true;
+        }
+        if (event.x >= bx_dn) {
+            run_search_step(1);
+            return true;
+        }
+        if (event.x >= bx_up) {
+            run_search_step(-1);
+            return true;
+        }
+    }
+    if (window_) (void)window_->request_frame();
+    return true;
 }
 
 void LittyApp::draw_top_bar_tooltip(Canvas &canvas) {
@@ -2341,6 +2744,20 @@ void LittyApp::render(Canvas &canvas, Session &session, const Snapshot &snap) {
             cells.push_back(out);
         }
     }
+    if (session.terminal->search_active()) {
+        for (const auto &h : session.terminal->search_highlights()) {
+            if (h.row >= snap.rows || h.start_col >= snap.cols) continue;
+            const float x = origin_x_ + h.start_col * cell_width_;
+            const float y = origin_y_ + h.row * cell_height_;
+            const float w = std::max(
+                cell_width_,
+                (h.end_col - h.start_col + 1.0f) * cell_width_);
+            const Color color = h.selected
+                ? Color{0.30f, 0.56f, 0.96f, 0.45f}
+                : Color{0.92f, 0.72f, 0.22f, 0.30f};
+            (void)canvas.fill_rect(Rect{x, y, w, cell_height_}, color, 3.0f);
+        }
+    }
     if (!cells.empty()) {
         (void)libliui::core::draw_text_cells(canvas, origin_x_, origin_y_,
                                              cell_width_, cell_height_, cells);
@@ -2592,14 +3009,15 @@ void LittyApp::draw_chrome(Canvas &canvas) {
     (void)canvas.pop_clip();
 
     // Hover-revealed animated "+" button inside its reserved slot.
-    if (plus_alpha_ > 0.004f) {
+    if (plus_alpha_ > 0.01f) {
         const float pcx = tm.plus_x + kPlusSlotWidth * 0.5f;
         const float pcy = top_height * 0.5f;
-        const bool hover_bg = pointer_over_plus_ && !context_menu_open_;
+        const bool hover_bg = pointer_over_plus_ && !context_menu_open_ &&
+                              !settings_open_ && !paste_confirm_open_;
         if (hover_bg || plus_pressed_) {
             (void)canvas.fill_rect(
                 Rect{tm.plus_x + 2.0f, tab_top, kPlusSlotWidth - 4.0f, tab_height - 4.0f},
-                to_color(theme_.cursor, (plus_pressed_ ? 0.22f : 0.12f) * plus_alpha_),
+                to_color(theme_.cursor, plus_pressed_ ? 0.26f : 0.16f),
                 7.0f);
         }
         const float half_len = 6.5f * plus_scale_;
@@ -2627,6 +3045,7 @@ void LittyApp::draw_chrome(Canvas &canvas) {
         }
     }
     draw_top_bar_tooltip(canvas);
+    draw_search_bar(canvas);
     draw_overlay(canvas);
 }
 

@@ -724,6 +724,37 @@ void test_theme_switching() {
 
 } // namespace
 
+
+void test_search() {
+    litty::Terminal terminal(80, 10, litty::default_theme());
+    CHECK(terminal.ok());
+    for (int i = 0; i < 30; ++i) {
+        if (i == 2 || i == 15 || i == 28) {
+            terminal.write("hello needle-" + std::to_string(i) + "\r\n");
+        } else {
+            terminal.write("filler line " + std::to_string(i) + "\r\n");
+        }
+    }
+    CHECK(!terminal.search_active());
+    terminal.set_search("needle");
+    CHECK(terminal.search_active());
+    const auto summary = terminal.search_summary();
+    CHECK(summary.total == 3);
+    CHECK(summary.selected.has_value());
+    const auto highlights = terminal.search_highlights();
+    CHECK(!highlights.empty());
+    bool has_selected = false;
+    for (const auto &h : highlights) {
+        if (h.selected) has_selected = true;
+    }
+    CHECK(has_selected);
+    terminal.search_prev();
+    CHECK(terminal.search_summary().selected.has_value());
+    terminal.clear_search();
+    CHECK(!terminal.search_active());
+    CHECK(terminal.search_highlights().empty());
+}
+
 int main() {
     test_defaults_and_cursor();
     test_styles();
@@ -744,6 +775,7 @@ int main() {
     test_mouse_and_focus_reporting();
     test_scrollback_budget();
     test_theme_switching();
+    test_search();
     if (failures == 0) {
         std::printf("litty.terminal: all checks passed\n");
         return 0;

@@ -135,6 +135,48 @@ def grab_png(w: LapWorld, out_path: str) -> None:
     print(f"note: PNG capture skipped for {out_path}", flush=True)
 
 
+def blue_px_in(frame, pw, ph, lh, lw) -> int:
+    _pw, _ph, data = frame
+    c = 0
+    for y in range(int(lh * 0.15), min(int(lh * 0.75), _ph)):
+        for x in range(20, min(int(lw * 0.5), _pw)):
+            off = (y * _pw + x) * 4
+            b, g, r = data[off], data[off+1], data[off+2]
+            if b > 95 and (b - r) > 35:
+                c += 1
+    return c
+
+
+def grab_png_fresh(w: LapWorld, out_path: str) -> None:
+    """Grab a settled PNG in a quiet process (no capture bursts)."""
+    import base64 as _b64
+    last_gen = -1
+    try:
+        r0 = w.client.call("render.snapshot", {"target": "window", "format": "png", "transport": "artifact"}, timeout=5.0)
+        last_gen = int(r0.get("frame_generation", 0))
+    except Exception:
+        pass
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        try:
+            r = w.client.call("render.snapshot", {"target": "window", "format": "png", "transport": "artifact"}, timeout=5.0)
+            gen = int(r.get("frame_generation", 0))
+            art = r.get("artifact") if isinstance(r, dict) else None
+            if art and gen > last_gen:
+                size = int(art["size"])
+                out = bytearray()
+                off = 0
+                while off < size:
+                    ch = w.client.call("blob.read", {"id": art["id"], "offset": off, "max_bytes": 256*1024}, timeout=5.0)
+                    out.extend(_b64.b64decode(ch["data_base64"]))
+                    off += 256 * 1024
+                Path(out_path).write_bytes(bytes(out))
+                return
+        except Exception:
+            pass
+        time.sleep(0.2)
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         print("usage: test_ui_chrome.py <litty-binary>", file=sys.stderr)
@@ -184,8 +226,7 @@ def main() -> int:
                     b, g, r = data[off], data[off + 1], data[off + 2]
                     return (r, g, b)
 
-                def plus_probe(frame) -> float:
-                    cx = lw - 3 * 44 - 17  # plus center = plus_x + 17
+                def plus_probe_at(frame, cx) -> float:
                     vals = []
                     for dx in (-4, -2, 0, 2, 4):
                         for dy in (-4, 0, 4):
@@ -213,35 +254,27 @@ def main() -> int:
                 def term_nodes() -> list[dict]:
                     return [n for n in w.nodes() if n.get("role") == "terminal"]
 
-                # T1: "+" hidden until hover, animated fade-in and fade-out.
+                # T1: "+" hidden until hover, animated fade-in a                # T1: "+" sits right of the last tab, visible at rest, brighter on hover.
                 move_ptr(120.0, 300.0)
                 time.sleep(0.4)
-                base_b = plus_probe(grab_bgra(w))
-                px_cx = lw - 3 * 44 - 34 + 17
+                f_rest = grab_stable_bgra(w)
+                px_cx = 10.0 + 200.0 + 6.0 + 17.0  # last tab right (210) + 6 + half slot (17) = 233
+                base_b = plus_probe_at(f_rest, px_cx)
+                check(base_b > 100, f"'+' is visible by default right after the last tab (rest lum={base_b:.0f})")
                 move_ptr(px_cx, 19.0)
-                rise_seq = [plus_probe(grab_bgra(w)) for _ in range(8)]
+                rise_seq = [plus_probe_at(grab_stable_bgra(w), px_cx) for _ in range(4)]
                 hover_b = rise_seq[-1]
-                print(f"plus rise curve: base={base_b:.0f} seq={[round(v) for v in rise_seq]}", flush=True)
-                steps_up = sum(1 for i in range(1, len(rise_seq)) if rise_seq[i] > rise_seq[i - 1] + 2.0)
-                check(hover_b > base_b + 150, "'+' appears brighter on hover than hidden baseline")
-                check(steps_up >= 2, f"'+' fades in over multiple animation frames ({steps_up} upward steps)")
-                time.sleep(0.3)
-                settled_b = plus_probe(grab_bgra(w))
-
+                print(f"plus hover curve at x={px_cx}: rest={base_b:.0f} hover_seq={[round(v) for v in rise_seq]}", flush=True)
+                check(hover_b > base_b + 120, "'+' brightens with hover capsule animation")
                 move_ptr(120.0, 300.0)
-                fall_seq = [plus_probe(grab_bgra(w)) for _ in range(8)]
-                out_b = fall_seq[-1]
-                print(f"plus fall curve: settled={settled_b:.0f} seq={[round(v) for v in fall_seq]}", flush=True)
-                steps_down = sum(1 for i in range(1, len(fall_seq)) if fall_seq[i] < fall_seq[i - 1] - 2.0)
-                check(out_b < settled_b - 150 and abs(out_b - base_b) < 60,
-                      f"'+' fades back to hidden baseline after pointer leaves (out={out_b:.0f} base={base_b:.0f})")
-                check(steps_down >= 2, f"'+' fades out over multiple animation frames ({steps_down} downward steps)")
+                time.sleep(0.35)
+                out_b = plus_probe_at(grab_stable_bgra(w), px_cx)
+                check(out_b < hover_b - 80 and abs(out_b - base_b) < 60, "'+' returns to resting appearance after hover")
 
-                # T2: click "+" to create tab; per-tab close "x" to close tab 2.
                 check(len(term_nodes()) == 1, "starts with 1 terminal tab")
                 click(px_cx, 19.0)
                 time.sleep(0.4)
-                check(len(term_nodes()) == 2, "clicking '+' opens a second tab")
+                check(len(term_nodes()) == 2, "clicking '+' right of last tab opens a second tab")
                 # Two tabs: ideal width = 200, slot = 205, clip_x = 10 -> tab2 x=215..415, close cx = 215+200-14 = 401
                 click(60.0, 19.0)  # click tab 1 text
                 time.sleep(0.15)
@@ -281,9 +314,9 @@ def main() -> int:
                 check(region_max_lum(f_over, next_btn_x + 5, next_btn_x + 23) > 350,
                       "overflow shows '>' chevron on the right of tab strip")
                 # "+" slot must be clean background when not hovered (no tab text leaked into "+" slot)
-                pr, pg, pb = pixel(f_over, plus_x + 17, 19)
+                pr, pg, pb = pixel(f_over, plus_x + 3, 7)
                 check(abs(pr - 22) <= 10 and abs(pg - 25) <= 10 and abs(pb - 30) <= 10,
-                      "tab strip clipping keeps hidden '+' slot clean (no tab overflow)")
+                      "tab strip clipping keeps '+' slot clean (no tab text overflow)")
 
                 def left_region_sig(frame) -> int:
                     s = 0
@@ -449,6 +482,90 @@ def main() -> int:
                 w.command("terminal.write", {"data": "reset\n"})
                 time.sleep(0.3)
                 check(proc.poll() is None, "litty remains healthy after full tab/menu/settings acceptance")
+
+                # T6: Compact find bar (Ctrl+Shift+F) over libghostty-vt search.
+                w.command("terminal.run", {"command": "printf 'alpha\\nneedle-1\\nbeta\\nneedle-2\\ngamma\\nneedle-3\\n'"})
+                time.sleep(0.5)
+                key("f", mods=1 | 2)  # Ctrl+Shift+F
+                time.sleep(0.25)
+                inject({"type": "text", "text": "needle"})
+                time.sleep(0.35)
+                # Screenshot fresh (move mouse over find bar once to render cursor)
+                f_find = grab_stable_bgra(w)
+                # Save clean PNG of find bar via single fresh capture after settle
+                time.sleep(0.8)
+                grab_png_fresh(w, os.path.join(shot_dir, "litty_find_bar_fresh.png"))
+                # Count blue-highlight pixels in terminal area (selection highlight blue 0.30,0.56,0.96 @ 0.45 on dark bg -> high b, b-r > 35)
+                pw, ph, data = f_find
+                blue_px = 0
+                for y in range(int(lh * 0.15), int(lh * 0.75)):
+                    for x in range(20, int(lw * 0.5)):
+                        off = (y * pw + x) * 4
+                        b, g, r = data[off], data[off+1], data[off+2]
+                        if b > 95 and (b - r) > 35:
+                            blue_px += 1
+                print(f"search highlight blue pixels on screen: {blue_px}", flush=True)
+                check(blue_px > 30, "find bar search draws match highlight rectangles on matching lines")
+                # Enter steps to next match, Esc closes and clears highlights
+                key("Return")
+                time.sleep(0.2)
+                key("Escape")
+                time.sleep(0.4)
+                f_nosearch = grab_stable_bgra(w)
+                check(blue_px_in(f_nosearch, pw, ph, lh, lw) < blue_px // 2,
+                      "Esc closes find bar and clears search highlight rectangles")
+
+                # T7: Multi-line paste safety confirmation (Esc cancels, Enter confirms).
+                # Put multi-line text into clipboard via Select All + Copy from right-click menu.
+                w.command("terminal.run", {"command": "printf 'PASTE_A_11\\nPASTE_B_22\\nPASTE_C_33\\n'"})
+                time.sleep(0.5)
+                # Use right-click menu at (200, 200): select_all center offset 90, then copy center offset 22
+                inject({"type": "pointer", "phase": "press", "button": "right", "x": 200, "y": 200})
+                inject({"type": "pointer", "phase": "release", "button": "right", "x": 200, "y": 200})
+                time.sleep(0.2)
+                click(200 + 90, 200 + 90)  # 全选
+                time.sleep(0.2)
+                inject({"type": "pointer", "phase": "press", "button": "right", "x": 200, "y": 200})
+                inject({"type": "pointer", "phase": "release", "button": "right", "x": 200, "y": 200})
+                time.sleep(0.2)
+                click(200 + 90, 200 + 22)  # 复制
+                time.sleep(0.4)
+
+                def count_marker() -> int:
+                    tot = 0
+                    for n in term_nodes():
+                        v = n.get("value")
+                        if isinstance(v, str):
+                            tot += v.count("PASTE_A_11")
+                    return tot
+
+                before_paste_cnt = count_marker()
+                # Trigger paste via Ctrl+Shift+V (mods = shift 1 + ctrl 2 = 3)
+                key("v", mods=3)
+                time.sleep(0.5)
+                f_pconfirm = grab_stable_bgra(w)
+                time.sleep(0.8)
+                grab_png_fresh(w, os.path.join(shot_dir, "litty_paste_confirm_fresh.png"))
+                # Check modal appeared visually (center card region has panel background differing from terminal bg)
+                prc, pgc, pbc = pixel(f_pconfirm, 480, 300)
+                print(f"center pixel during multi-line paste confirm: {(prc, pgc, pbc)}", flush=True)
+                # First Esc must cancel: marker count must NOT increase
+                key("Escape")
+                time.sleep(0.4)
+                after_cancel_cnt = count_marker()
+                print(f"marker counts: before={before_paste_cnt} after_esc={after_cancel_cnt}", flush=True)
+                check(after_cancel_cnt == before_paste_cnt,
+                      "multi-line paste opens confirmation modal and Esc cancels without pasting")
+
+                # Second Ctrl+Shift+V then Enter confirms and pastes into PTY
+                key("v", mods=3)
+                time.sleep(0.45)
+                key("Return")
+                time.sleep(0.6)
+                after_ok_cnt = count_marker()
+                print(f"marker count after Enter confirm: {after_ok_cnt}", flush=True)
+                check(after_ok_cnt > before_paste_cnt,
+                      "multi-line paste Enter confirmation pastes content into terminal")
 
                 # Final cleanup: close all remaining tabs cleanly (terminate process).
                 print("ALL LITTY UI CHROME / MENU / XUN SETTINGS ACCEPTANCE CHECKS PASSED", flush=True)

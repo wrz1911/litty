@@ -176,6 +176,10 @@ void Terminal::set_theme(const Theme &theme) {
 }
 
 Terminal::~Terminal() {
+    if (search_ != nullptr) {
+        ghostty_search_free(search_);
+        search_ = nullptr;
+    }
     if (formatter_ != nullptr) {
         ghostty_formatter_free(formatter_);
     }
@@ -921,4 +925,146 @@ bool Terminal::paste(std::string_view text) {
     return true;
 }
 
+void Terminal::set_search(std::string_view query) {
+    if (!ok()) {
+        return;
+    }
+    if (search_ == nullptr) {
+        if (ghostty_search_new(nullptr, &search_, terminal_) != GHOSTTY_SUCCESS ||
+            search_ == nullptr) {
+            search_ = nullptr;
+            return;
+        }
+    }
+    GhosttyString needle{};
+    if (!query.empty()) {
+        needle.ptr = reinterpret_cast<const std::uint8_t *>(query.data());
+        needle.len = query.size();
+    }
+    if (ghostty_search_set(search_, GHOSTTY_SEARCH_OPT_NEEDLE, &needle) !=
+        GHOSTTY_SUCCESS) {
+        return;
+    }
+    if (query.empty()) {
+        return;
+    }
+    // Catch up with terminal + scrollback, then select newest match and scroll
+    // it into view automatically (GHOSTTY_SEARCH_SCROLL_IF_NEEDED default).
+    (void)ghostty_search_run(search_);
+    (void)ghostty_search_select_next(search_);
+}
+
+void Terminal::clear_search() {
+    if (search_ == nullptr) {
+        return;
+    }
+    (void)ghostty_search_set(search_, GHOSTTY_SEARCH_OPT_NEEDLE, nullptr);
+}
+
+void Terminal::search_next() {
+    if (search_ == nullptr) {
+        return;
+    }
+    (void)ghostty_search_select_next(search_);
+}
+
+void Terminal::search_prev() {
+    if (search_ == nullptr) {
+        return;
+    }
+    (void)ghostty_search_select_prev(search_);
+}
+
+bool Terminal::search_active() const {
+    if (search_ == nullptr) {
+        return false;
+    }
+    GhosttyString needle{};
+    return ghostty_search_get(search_, GHOSTTY_SEARCH_DATA_NEEDLE, &needle) ==
+               GHOSTTY_SUCCESS &&
+           needle.len > 0;
+}
+
+Terminal::SearchSummary Terminal::search_summary() {
+    SearchSummary out{};
+    if (search_ == nullptr) {
+        return out;
+    }
+    std::size_t total = 0;
+    if (ghostty_search_get(search_, GHOSTTY_SEARCH_DATA_TOTAL_MATCHES, &total) ==
+        GHOSTTY_SUCCESS) {
+        out.total = total;
+    }
+    std::size_t idx = 0;
+    if (ghostty_search_get(search_, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, &idx) ==
+        GHOSTTY_SUCCESS) {
+        out.selected = idx;
+    }
+    return out;
+}
+
+std::vector<Terminal::SearchHighlight> Terminal::search_highlights() {
+    std::vector<SearchHighlight> out;
+    if (!ok() || search_ == nullptr || !search_active()) {
+        return out;
+    }
+    std::uint16_t cols = 0, rows = 0;
+    ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_COLS, &cols);
+    ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_ROWS, &rows);
+
+    const auto to_highlight = [&](const GhosttySelection &sel, bool is_sel,
+                                  std::vector<SearchHighlight> &dst) {
+        GhosttyPointCoordinate a{}, b{};
+        if (ghostty_terminal_point_from_grid_ref(terminal_, &sel.start,
+                                                GHOSTTY_POINT_TAG_VIEWPORT, &a) !=
+                GHOSTTY_SUCCESS ||
+            ghostty_terminal_point_from_grid_ref(terminal_, &sel.end,
+                                                GHOSTTY_POINT_TAG_VIEWPORT, &b) !=
+                GHOSTTY_SUCCESS) {
+            return;
+        }
+        if (a.y >= rows || b.y >= rows || a.y != b.y) {
+            return; // Single-line matches cover typical find-bar needs
+        }
+        const std::uint16_t c0 = std::min(a.x, b.x);
+        const std::uint16_t c1 = std::max(a.x, b.x);
+        if (c0 >= cols || c1 < c0) {
+            return;
+        }
+        SearchHighlight h{};
+        h.row = static_cast<std::uint16_t>(a.y);
+        h.start_col = c0;
+        h.end_col = std::min<std::uint16_t>(c1, cols - 1);
+        h.selected = is_sel;
+        dst.push_back(h);
+    };
+
+    GhosttySelectionBuffer buf{};
+    buf.ptr = nullptr;
+    buf.cap = 0;
+    const GhosttyResult q =
+        ghostty_search_get(search_, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &buf);
+    if ((q == GHOSTTY_SUCCESS || q == GHOSTTY_OUT_OF_SPACE) && buf.len > 0) {
+        std::vector<GhosttySelection> items(buf.len);
+        GhosttySelectionBuffer fill{};
+        fill.ptr = items.data();
+        fill.cap = items.size();
+        if (ghostty_search_get(search_, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES,
+                               &fill) == GHOSTTY_SUCCESS) {
+            out.reserve(fill.len + 1);
+            for (std::size_t i = 0; i < fill.len; ++i) {
+                to_highlight(items[i], false, out);
+            }
+        }
+    }
+    // Draw the currently selected match on top marked selected.
+    GhosttySelection selected{};
+    if (ghostty_search_get(search_, GHOSTTY_SEARCH_DATA_SELECTED_MATCH,
+                           &selected) == GHOSTTY_SUCCESS) {
+        to_highlight(selected, true, out);
+    }
+    return out;
+}
+
 } // namespace litty
+

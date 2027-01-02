@@ -48,6 +48,8 @@ public:
                     const OverlayInputs &in, float max_w, float max_h);
     // Solve the settings panel Scene parsed from JSON via scene_from_json.
     bool solve_settings(const OverlayInputs &in, float max_w, float max_h);
+    bool solve_paste_confirm(int line_count, const std::string &preview,
+                             const OverlayInputs &in, float max_w, float max_h);
 
     [[nodiscard]] float width() const noexcept;
     [[nodiscard]] float height() const noexcept;
