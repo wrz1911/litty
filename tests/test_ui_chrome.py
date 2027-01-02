@@ -575,6 +575,40 @@ def main() -> int:
                 time.sleep(0.25)
                 check(cfg_values().get("background_opacity") == "50",
                       "clicking slider track jumps background_opacity to 50%")
+                # True uniform transparency & fixed corner decoration checks at 50%:
+                # tab bar, active tab pill, terminal area and all inner corners must share the SAME alpha,
+                # while pixels outside the rounded corners must have alpha == 0.
+                key("Escape")
+                time.sleep(0.35)
+                move_ptr(1200.0, 880.0)  # move outside window to clear hover pills
+                time.sleep(0.3)
+                f50 = grab_bgra_fresh(w)
+                def px_at(frame, lx, ly):
+                    pw = frame[0]
+                    px = min(int(lx * scale_x), pw - 1)
+                    py = min(int(ly * scale_y), frame[1] - 1)
+                    off = (py * pw + px) * 4
+                    b, g, r, a = frame[2][off], frame[2][off+1], frame[2][off+2], frame[2][off+3]
+                    return (r, g, b, a)
+                bg_pts = {
+                    "topbar bare": (700, 19),
+                    "active tab pill": (15, 10),
+                    "terminal body": (200, 480),
+                    "bottom-left inner corner": (8, 592),
+                    "bottom-right inner corner": (952, 592),
+                }
+                alphas_50 = {k: px_at(f50, x, y)[3] for k, (x, y) in bg_pts.items()}
+                check(all(abs(a - 128) <= 4 for a in alphas_50.values()),
+                      f"50% opacity applies uniformly across tab bar, tab pill, body and corners ({alphas_50})")
+                corner_out_50 = [px_at(f50, x, y)[3] for (x, y) in ((0, 0), (1, 1), (2, 1), (1, 2))]
+                check(all(a == 0 for a in corner_out_50),
+                      f"outside rounded corners pixels are truly transparent alpha=0 at 50% ({corner_out_50})")
+                # Reopen settings modal to continue slider drag tests
+                inject({"type": "pointer", "phase": "press", "button": "right", "x": 210, "y": 200})
+                inject({"type": "pointer", "phase": "release", "button": "right", "x": 210, "y": 200})
+                time.sleep(0.2)
+                click_ctrl("item:settings", "menu")
+                time.sleep(0.3)
 
                 # Drag from current knob to 70%: live preview changes pixels, release persists config
                 def bg_alpha_sample() -> int:
@@ -621,6 +655,21 @@ def main() -> int:
                       "clicking slider far right clamps to 100% opacity")
                 alpha_100 = bg_alpha_sample()
                 check(alpha_100 >= 254, f"100% opacity yields fully opaque alpha pixel (alpha={alpha_100})")
+                # At 100% opacity the fixed rounded corner decoration must stay identical (outside alpha still 0).
+                key("Escape")
+                time.sleep(0.35)
+                move_ptr(1200.0, 880.0)
+                time.sleep(0.25)
+                f100 = grab_bgra_fresh(w)
+                corner_out_100 = [px_at(f100, x, y)[3] for (x, y) in ((0, 0), (1, 1), (2, 1), (1, 2))]
+                check(all(a == 0 for a in corner_out_100),
+                      f"rounded corner decoration does NOT change at 100% opacity (outside alpha still 0: {corner_out_100})")
+                # Reopen settings to finish remaining opacity controls & restore 88%
+                inject({"type": "pointer", "phase": "press", "button": "right", "x": 210, "y": 200})
+                inject({"type": "pointer", "phase": "release", "button": "right", "x": 210, "y": 200})
+                time.sleep(0.2)
+                click_ctrl("item:settings", "menu")
+                time.sleep(0.3)
                 click_ctrl("op:inc", "settings")
                 check(cfg_values().get("background_opacity") == "100",
                       "clicking '+' at 100% stays clamped at 100%")
