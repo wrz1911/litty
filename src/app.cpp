@@ -29,7 +29,9 @@
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include "keys.hpp"
+#include "settings.hpp"
 #include "lap.hpp"
+#include "overlay_xun.hpp"
 #include "terminal.hpp"
 #include "theme.hpp"
 #include "window_config.hpp"
@@ -161,12 +163,58 @@ private:
     [[nodiscard]] Session *find_session(std::string_view node_id) const;
     void activate_session(std::size_t index);
     void switch_tab(int direction);
-    struct TabRect {
+    void ensure_active_tab_visible();
+    void close_tab_by_index(std::size_t index);
+    [[nodiscard]] bool handle_top_bar_pointer(const PointerEvent &event);
+
+    // Firefox-style tab strip layout. Slots on the right (+ and optional >)
+    // are reserved so tabs never jump when hover reveals the + icon, and never
+    // overlap the window minimize/maximize/close buttons.
+    struct TabStripMetrics {
+        float clip_x = 0.0f;
+        float clip_right = 0.0f;
+        float plus_x = 0.0f;        // + slot left edge (width 34)
+        float prev_btn_x = 0.0f;    // < slot left edge (width 28, only when overflow)
+        float next_btn_x = 0.0f;    // > slot left edge (width 28, only when overflow)
+        float tab_width = 160.0f;
+        float slot_width = 165.0f;  // tab_width + gap
+        float max_scroll = 0.0f;
+        bool overflow = false;
+    };
+    struct TabItemRect {
         std::size_t index = 0;
         float x = 0.0f;
         float width = 0.0f;
+        bool visible = false;        // intersects the clip region
+        bool close_visible = false;  // close button fully inside clip region
     };
-    [[nodiscard]] std::vector<TabRect> tab_rects() const;
+    [[nodiscard]] TabStripMetrics tab_strip_metrics() const;
+    [[nodiscard]] std::vector<TabItemRect> tab_item_rects() const;
+    void clamp_tab_scroll();
+    void scroll_tabs_by(float delta);
+    void ensure_tab_visible(std::size_t index);
+
+    // Hover animation timer (shared by + fade/scale and tab strip scroll).
+    void ensure_ui_anim_timer();
+    void tick_ui_anim();
+    static void ui_anim_stop_task(void *userdata);
+    void update_pointer_hover(const PointerEvent &event);
+    void update_cursor_shape(float x, float y, bool in_top_bar);
+
+    // Overlay context menu & settings panel rendered via Xun (巽为风) engine.
+    [[nodiscard]] std::vector<OverlayMenuItem> overlay_menu_items() const;
+    [[nodiscard]] OverlayInputs current_overlay_inputs() const;
+    void refresh_overlay_plan();
+    void draw_overlay(Canvas &canvas);
+    void open_terminal_menu(float x, float y);
+    void open_tab_menu(float x, float y, std::size_t tab_index);
+    void close_context_menu();
+    void run_context_menu_action(const std::string &id, std::size_t tab_index);
+    void open_settings();
+    void close_settings();
+    void apply_settings_now();
+    void sync_color_scheme_watch();
+    void draw_top_bar_tooltip(Canvas &canvas);
     void request_exit(int exit_code);
     void fail(const char *message);
     void flush_window_size();
@@ -222,6 +270,40 @@ private:
     std::vector<std::unique_ptr<Session>> sessions_;
     std::size_t active_ = 0;
     std::size_t next_terminal_number_ = 1;
+
+    // Tab strip scrolling & hover-reveal "+" animation state.
+    float tab_scroll_current_ = 0.0f;
+    float tab_scroll_target_ = 0.0f;
+    float plus_alpha_ = 0.0f;
+    float plus_scale_ = 0.85f;
+    bool pointer_over_plus_ = false;
+    bool pointer_in_window_ = false;
+    bool plus_pressed_ = false;
+    float pointer_x_ = 0.0f;
+    float pointer_y_ = 0.0f;
+    std::optional<EventSource> ui_anim_timer_;
+    bool ui_anim_stop_posted_ = false;
+
+    // Context menu & settings panel state (rendered by Xun engine).
+    bool context_menu_open_ = false;
+    float context_menu_x_ = 0.0f;
+    float context_menu_y_ = 0.0f;
+    std::string menu_hover_id_;
+    std::size_t context_menu_tab_ = 0;
+    bool context_menu_is_tab_ = false;
+    bool settings_open_ = false;
+    Settings settings_{};
+    OverlayXun xun_overlay_;
+    float overlay_ox_ = 0.0f;
+    float overlay_oy_ = 0.0f;
+    bool active_light_theme_ = false;
+    float switch_blur_anim_ = 1.0f;
+    float switch_blink_anim_ = 1.0f;
+    std::optional<EventSource> color_scheme_watch_;
+
+    // Applied pointer cursor shape cache.
+    libliui::core::Cursor applied_cursor_ = libliui::core::Cursor::arrow;
+    bool cursor_initialized_ = false;
 };
 
 std::uint32_t LittyApp::cell_width_px() const {
@@ -447,6 +529,83 @@ void LittyApp::on_key(const KeyEvent &event) {
         }
         return;
     }
+    if (settings_open_) {
+        if (event.pressed && event.keysym == XKB_KEY_Escape) {
+            close_settings();
+        }
+        return; // Settings modal swallows terminal input until closed.
+    }
+    if (context_menu_open_) {
+        if (!event.pressed) {
+            return;
+        }
+        const auto items = overlay_menu_items();
+        auto item_at_id = [&](const std::string &hid) -> int {
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                if (("item:" + items[i].id) == hid) {
+                    return static_cast<int>(i);
+                }
+            }
+            return -1;
+        };
+        auto is_selectable = [&](int i) {
+            return i >= 0 && i < static_cast<int>(items.size()) &&
+                   items[i].enabled && !items[i].separator;
+        };
+        if (event.keysym == XKB_KEY_Escape) {
+            close_context_menu();
+            return;
+        }
+        if (event.keysym == XKB_KEY_Up || event.keysym == XKB_KEY_Down) {
+            const int dir = event.keysym == XKB_KEY_Down ? 1 : -1;
+            int idx = item_at_id(menu_hover_id_);
+            for (std::size_t step = 0; step < items.size() + 1; ++step) {
+                const int n = static_cast<int>(items.size());
+                idx = (idx < 0) ? (dir > 0 ? 0 : n - 1) : (((idx + dir) % n + n) % n);
+                if (is_selectable(idx)) {
+                    menu_hover_id_ = "item:" + items[idx].id;
+                    refresh_overlay_plan();
+                    if (window_) (void)window_->request_frame();
+                    break;
+                }
+            }
+            return;
+        }
+        if (event.keysym == XKB_KEY_Return || event.keysym == XKB_KEY_KP_Enter) {
+            const int idx = item_at_id(menu_hover_id_);
+            if (is_selectable(idx)) {
+                const std::string id = items[idx].id;
+                const std::size_t tab_idx = context_menu_tab_;
+                close_context_menu();
+                run_context_menu_action(id, tab_idx);
+            } else {
+                close_context_menu();
+            }
+            return;
+        }
+        switch (event.keysym) {
+        case XKB_KEY_Control_L: case XKB_KEY_Control_R:
+        case XKB_KEY_Shift_L: case XKB_KEY_Shift_R:
+        case XKB_KEY_Alt_L: case XKB_KEY_Alt_R:
+        case XKB_KEY_Super_L: case XKB_KEY_Super_R:
+            return;
+        default:
+            close_context_menu();
+            break;
+        }
+    }
+    // Alt+1..8 switch to tab N, Alt+9 switch to last tab (Firefox convention).
+    if (event.pressed && event.mods == libliui::core::modifier_alt &&
+        event.keysym >= XKB_KEY_1 && event.keysym <= XKB_KEY_9) {
+        std::size_t idx = static_cast<std::size_t>(event.keysym - XKB_KEY_1);
+        if (event.keysym == XKB_KEY_9) {
+            idx = sessions_.empty() ? 0 : sessions_.size() - 1;
+        }
+        if (idx < sessions_.size()) {
+            activate_session(idx);
+        }
+        return;
+    }
     Session *session = active_session();
     if (session == nullptr || session->terminal == nullptr) {
         return;
@@ -464,6 +623,10 @@ void LittyApp::on_key(const KeyEvent &event) {
     const bool ctrl = (event.mods & libliui::core::modifier_ctrl) != 0;
     const bool alt = (event.mods & libliui::core::modifier_alt) != 0;
     const bool super = (event.mods & libliui::core::modifier_super) != 0;
+    if (event.pressed && event.keysym == XKB_KEY_comma && ctrl && !shift && !alt && !super) {
+        if (settings_open_) close_settings(); else open_settings();
+        return;
+    }
     // Tab management: Ctrl+Shift+T new, Ctrl+Shift+W close, Ctrl+Tab /
     // Ctrl+PageDown next, Ctrl+Shift+Tab / Ctrl+PageUp previous.
     if (event.pressed && ctrl && shift && !alt && !super) {
@@ -583,28 +746,170 @@ void LittyApp::apply_selection(Session &session,
 }
 
 void LittyApp::on_pointer(const PointerEvent &event) {
-    Session *session = active_session();
-    if (session == nullptr || session->terminal == nullptr) {
+    using libliui::core::PointerButton;
+    using libliui::core::PointerEventType;
+    const bool press = event.type == PointerEventType::press;
+    const bool release = event.type == PointerEventType::release;
+    const bool left = event.button == PointerButton::left;
+    const bool right = event.button == PointerButton::right;
+    const bool middle = event.button == PointerButton::middle;
+
+    update_pointer_hover(event);
+
+    if (window_ == nullptr) {
         return;
     }
-    auto &terminal_ = session->terminal;
-    auto &scroll_accum_ = session->scroll_accum;
-    auto &mouse_button_ = session->mouse_button;
-    auto &selecting_ = session->selecting;
-    auto &select_anchor_row_ = session->select_anchor_row;
-    auto &select_anchor_col_ = session->select_anchor_col;
-    if (window_) {
-        const bool press =
-            event.type == libliui::core::PointerEventType::press;
-        const bool left =
-            event.button == libliui::core::PointerButton::left;
+
+    // 1. Settings modal has highest pointer priority.
+    if (settings_open_) {
+        if (event.type == PointerEventType::move ||
+            event.type == PointerEventType::enter) {
+            bool inside = false;
+            const std::string hid = xun_overlay_.hit_id(
+                event.x, event.y, overlay_ox_, overlay_oy_, inside);
+            if (hid != menu_hover_id_) {
+                menu_hover_id_ = hid;
+                refresh_overlay_plan();
+            }
+            (void)window_->set_cursor(hid.empty()
+                                          ? libliui::core::Cursor::arrow
+                                          : libliui::core::Cursor::pointer);
+            (void)window_->request_frame();
+            return;
+        }
+        if (event.type == PointerEventType::leave) {
+            if (!menu_hover_id_.empty()) {
+                menu_hover_id_.clear();
+                refresh_overlay_plan();
+                (void)window_->request_frame();
+            }
+            return;
+        }
+        if (press) {
+            bool inside = false;
+            const std::string hid = xun_overlay_.hit_id(
+                event.x, event.y, overlay_ox_, overlay_oy_, inside);
+            if (!inside) {
+                close_settings();
+                return;
+            }
+            if (left && !hid.empty()) {
+                if (hid == "theme:0" || hid == "theme:1" || hid == "theme:2") {
+                    settings_.theme_mode = hid.back() - '0';
+                    apply_settings_now();
+                    (void)save_settings(settings_);
+                    refresh_overlay_plan();
+                } else if (hid == "sw:blur") {
+                    settings_.blur = !settings_.blur;
+                    apply_settings_now();
+                    (void)save_settings(settings_);
+                    ensure_ui_anim_timer();
+                    refresh_overlay_plan();
+                } else if (hid == "sw:blink") {
+                    settings_.cursor_blink = !settings_.cursor_blink;
+                    (void)save_settings(settings_);
+                    ensure_ui_anim_timer();
+                    refresh_overlay_plan();
+                } else if (hid == "fs:dec" || hid == "fs:inc") {
+                    float fs = settings_.font_size +
+                               (hid == "fs:inc" ? 1.0f : -1.0f);
+                    settings_.font_size = std::clamp(fs, min_font_size, max_font_size);
+                    apply_settings_now();
+                    (void)save_settings(settings_);
+                    refresh_overlay_plan();
+                } else if (hid == "st:close") {
+                    close_settings();
+                    return;
+                }
+            }
+            (void)window_->request_frame();
+            return;
+        }
+        return; // Release/scroll inside settings modal never reaches PTY.
+    }
+
+    // 2. Context menu captures pointer via Xun hit_test.
+    if (context_menu_open_) {
+        if (event.type == PointerEventType::move ||
+            event.type == PointerEventType::enter) {
+            bool inside = false;
+            std::string hid = xun_overlay_.hit_id(
+                event.x, event.y, overlay_ox_, overlay_oy_, inside);
+            if (hid.rfind("item:", 0) != 0) {
+                hid.clear();
+            } else {
+                const auto items = overlay_menu_items();
+                const std::string action = hid.substr(5);
+                for (const auto &it : items) {
+                    if (it.id == action && (!it.enabled || it.separator)) {
+                        hid.clear();
+                        break;
+                    }
+                }
+            }
+            if (hid != menu_hover_id_) {
+                menu_hover_id_ = hid;
+                refresh_overlay_plan();
+            }
+            (void)window_->request_frame();
+            return;
+        }
+        if (event.type == PointerEventType::leave) {
+            if (!menu_hover_id_.empty()) {
+                menu_hover_id_.clear();
+                refresh_overlay_plan();
+                (void)window_->request_frame();
+            }
+            return;
+        }
+        if (event.type == PointerEventType::scroll) {
+            return;
+        }
+        if (press) {
+            bool inside = false;
+            const std::string hid = xun_overlay_.hit_id(
+                event.x, event.y, overlay_ox_, overlay_oy_, inside);
+            if (!inside) {
+                close_context_menu();
+                if (right && event.y >= theme_.top_bar_height) {
+                    open_terminal_menu(event.x, event.y);
+                }
+                return;
+            }
+            if (left && hid.rfind("item:", 0) == 0) {
+                const std::string action = hid.substr(5);
+                const auto items = overlay_menu_items();
+                for (const auto &it : items) {
+                    if (it.id == action && it.enabled && !it.separator) {
+                        const std::size_t tab_idx = context_menu_tab_;
+                        close_context_menu();
+                        run_context_menu_action(action, tab_idx);
+                        return;
+                    }
+                }
+            }
+            (void)window_->request_frame();
+            return;
+        }
+        if (release) {
+            return;
+        }
+    }
+
+    if (release && plus_pressed_) {
+        plus_pressed_ = false;
+        (void)window_->request_frame();
+    }
+
+    // 2. Window chrome (top bar and bottom bar).
+    const bool in_top_bar = event.y >= 0.0f && event.y < theme_.top_bar_height;
+    if (in_top_bar) {
         if (press) {
             const float control = theme_.control_width;
             const float close_x = window_width_ - control;
             const float maximize_x = close_x - control;
             const float minimize_x = maximize_x - control;
-            if (left && event.y >= 0.0f &&
-                event.y < theme_.top_bar_height) {
+            if (left) {
                 if (event.x >= close_x) {
                     request_exit(0);
                     return;
@@ -618,6 +923,10 @@ void LittyApp::on_pointer(const PointerEvent &event) {
                     return;
                 }
             }
+            if (handle_top_bar_pointer(event)) {
+                update_cursor_shape(event.x, event.y, true);
+                return;
+            }
             if (left && !maximized_ && !fullscreen_ && !tiled_) {
                 std::uint32_t edges = 0;
                 if (event.x <= 6.0f) {
@@ -629,25 +938,12 @@ void LittyApp::on_pointer(const PointerEvent &event) {
                 if (event.y <= 6.0f) {
                     edges |= LIBLIUI_CORE_WINDOW_RESIZE_EDGE_TOP;
                 }
-                if (event.y >= window_height_ - 6.0f) {
-                    edges |= LIBLIUI_CORE_WINDOW_RESIZE_EDGE_BOTTOM;
-                }
                 if (edges != 0) {
                     (void)window_->resize(edges);
                     return;
                 }
             }
-            if (left && event.y >= 5.0f &&
-                event.y < theme_.top_bar_height) {
-                for (const TabRect &tab : tab_rects()) {
-                    if (event.x >= tab.x && event.x < tab.x + tab.width) {
-                        activate_session(tab.index);
-                        return;
-                    }
-                }
-            }
-            if (left && event.y >= 0.0f &&
-                event.y < theme_.top_bar_height) {
+            if (left) {
                 if (event.click_count >= 2) {
                     (void)window_->toggle_maximize();
                 } else {
@@ -655,31 +951,62 @@ void LittyApp::on_pointer(const PointerEvent &event) {
                 }
                 return;
             }
+        } else if (event.type == PointerEventType::scroll) {
+            const TabStripMetrics m = tab_strip_metrics();
+            if (m.overflow) {
+                const float delta = event.scroll_y != 0.0f
+                                        ? event.scroll_y
+                                        : event.scroll_x;
+                scroll_tabs_by(delta);
+            }
         }
-        // The chrome bars belong to the window, not to the terminal grid;
-        // wheel events there must not scroll the terminal.
-        const float bottom_top =
-            window_height_ -
-            (bottom_bar_visible() ? theme_.bottom_bar_height : 0.0f);
-        if (event.y < theme_.top_bar_height || event.y >= bottom_top) {
-            return;
-        }
-        // Pointer events outside the content bounds belong to the window
-        // chrome, not the terminal.
-        if (event.x < 0.0f || event.y < 0.0f ||
-            event.x >= window_width_ || event.y >= window_height_) {
-            return;
-        }
+        update_cursor_shape(event.x, event.y, true);
+        return;
+    }
+
+    const float bottom_top =
+        window_height_ -
+        (bottom_bar_visible() ? theme_.bottom_bar_height : 0.0f);
+    if (event.y >= bottom_top || event.x < 0.0f || event.y < 0.0f ||
+        event.x >= window_width_ || event.y >= window_height_) {
+        update_cursor_shape(event.x, event.y, false);
+        return;
     }
     if (pending_authorization_) {
         return;
     }
-    const bool tracking = terminal_->mouse_tracking();
-    if (!tracking) {
-        mouse_button_ = 0;
+
+    Session *session = active_session();
+    if (session == nullptr || session->terminal == nullptr) {
+        return;
     }
+    auto &terminal_ = session->terminal;
+    auto &scroll_accum_ = session->scroll_accum;
+    auto &mouse_button_ = session->mouse_button;
+    auto &selecting_ = session->selecting;
+    auto &select_anchor_row_ = session->select_anchor_row;
+    auto &select_anchor_col_ = session->select_anchor_col;
+    const bool tracking = terminal_->mouse_tracking();
     const bool shift_held =
         (event.mods & libliui::core::modifier_shift) != 0;
+    const bool local_context = !tracking || (shift_held && !terminal_->mouse_shift_capture());
+
+    // Right-click opens the context menu (Shift+right-click also works in TUI apps).
+    if (press && right && local_context) {
+        selecting_ = false;
+        open_terminal_menu(event.x, event.y);
+        return;
+    }
+    // Middle-click pastes PRIMARY selection into the terminal.
+    if (press && middle && local_context) {
+        (void)window_->request_paste_text_primary();
+        return;
+    }
+    if (press && left) {
+        // Clear menu state safety (already closed above if open).
+        (void)middle;
+    }
+
     if (tracking && (terminal_->mouse_shift_capture() || !shift_held)) {
         // The program asked for mouse reporting (DECSET 1000/1002/1003).
         // Shift keeps the local selection behavior unless XTSHIFTESCAPE
@@ -837,6 +1164,7 @@ void LittyApp::on_pointer(const PointerEvent &event) {
             (void)window_->request_frame();
         }
     }
+    update_cursor_shape(event.x, event.y, false);
 }
 
 std::optional<std::pair<std::uint16_t, std::uint16_t>> LittyApp::cell_at(
@@ -926,7 +1254,7 @@ void LittyApp::on_blink_timer() {
     }
     auto &cursor_blinking_ = session->cursor_blinking;
     auto &blink_phase_ = session->blink_phase;
-    if (!focused_ || !cursor_blinking_) {
+    if (!settings_.cursor_blink || !focused_ || !cursor_blinking_) {
         if (!blink_phase_) {
             blink_phase_ = true;
             if (window_) {
@@ -1082,6 +1410,7 @@ void LittyApp::activate_session(std::size_t index) {
         return;
     }
     active_ = index;
+    ensure_tab_visible(index);
     if (Session *current = active_session(); current != nullptr) {
         current->blink_phase = true;
     }
@@ -1180,33 +1509,599 @@ Session *LittyApp::add_session(bool activate, std::string node_id,
     }
     if (activate) {
         active_ = sessions_.size() - 1;
+        ensure_active_tab_visible();
     }
+    clamp_tab_scroll();
     if (window_) {
         (void)window_->request_frame();
     }
     return raw;
 }
 
-std::vector<LittyApp::TabRect> LittyApp::tab_rects() const {
-    std::vector<TabRect> out;
+namespace {
+constexpr float kPlusSlotWidth = 34.0f;
+constexpr float kArrowSlotWidth = 28.0f;
+constexpr float kTabGap = 5.0f;
+constexpr float kTabStartInset = 10.0f;
+constexpr float kMinTabWidth = 110.0f;
+constexpr float kMaxTabWidth = 200.0f;
+
+} // namespace
+
+LittyApp::TabStripMetrics LittyApp::tab_strip_metrics() const {
+    TabStripMetrics m{};
+    const float control = theme_.control_width;
+    const float minimize_left = window_width_ - 3.0f * control;
+    m.plus_x = std::max(0.0f, minimize_left - kPlusSlotWidth);
+    const float avail0 = std::max(0.0f, m.plus_x - kTabStartInset);
+    const std::size_t count = sessions_.size();
+    const float count_f = count > 0 ? static_cast<float>(count) : 1.0f;
+    const float ideal = count > 0
+        ? std::clamp((avail0 - (kTabGap * (count_f - 1.0f))) / count_f, kMinTabWidth, kMaxTabWidth)
+        : 160.0f;
+    m.tab_width = ideal;
+    m.slot_width = ideal + kTabGap;
+    const float content_w = count > 0 ? count_f * m.slot_width - kTabGap : 0.0f;
+    m.overflow = content_w > avail0 + 0.5f;
+    if (m.overflow) {
+        m.clip_x = kArrowSlotWidth;
+        m.prev_btn_x = 0.0f;
+        m.next_btn_x = m.plus_x - kArrowSlotWidth;
+        m.clip_right = m.next_btn_x;
+        const float clip_w = std::max(0.0f, m.clip_right - m.clip_x);
+        m.max_scroll = std::max(0.0f, content_w - clip_w);
+    } else {
+        m.clip_x = kTabStartInset;
+        m.prev_btn_x = 0.0f;
+        m.next_btn_x = 0.0f;
+        m.clip_right = m.plus_x;
+        m.max_scroll = 0.0f;
+    }
+    return m;
+}
+
+std::vector<LittyApp::TabItemRect> LittyApp::tab_item_rects() const {
+    std::vector<TabItemRect> out;
     if (sessions_.empty() || window_width_ <= 0.0f) {
         return out;
     }
-    const float area = std::max(
-        0.0f, window_width_ - 3.0f * theme_.control_width -
-                   2.0f * theme_.padding);
-    const float width =
-        std::min(200.0f, area / static_cast<float>(sessions_.size()));
-    const float tab_width = width - 4.0f;
-    if (tab_width <= 8.0f) {
-        return out;
-    }
+    const TabStripMetrics m = tab_strip_metrics();
+    const float scroll = m.overflow
+        ? std::clamp(tab_scroll_current_, 0.0f, m.max_scroll)
+        : 0.0f;
     out.reserve(sessions_.size());
     for (std::size_t i = 0; i < sessions_.size(); ++i) {
-        out.push_back(TabRect{i, theme_.padding + width * static_cast<float>(i),
-                              tab_width});
+        TabItemRect r{};
+        r.index = i;
+        r.x = m.clip_x + static_cast<float>(i) * m.slot_width - scroll;
+        r.width = m.tab_width;
+        r.visible = (r.x + r.width > m.clip_x + 1.0f) && (r.x < m.clip_right - 1.0f);
+        const float close_cx = r.x + r.width - 14.0f;
+        r.close_visible = r.visible &&
+            (close_cx - 8.0f >= m.clip_x) && (close_cx + 8.0f <= m.clip_right);
+        out.push_back(r);
     }
     return out;
+}
+
+void LittyApp::clamp_tab_scroll() {
+    const TabStripMetrics m = tab_strip_metrics();
+    if (!m.overflow) {
+        tab_scroll_target_ = 0.0f;
+        tab_scroll_current_ = 0.0f;
+        return;
+    }
+    tab_scroll_target_ = std::clamp(tab_scroll_target_, 0.0f, m.max_scroll);
+    tab_scroll_current_ = std::clamp(tab_scroll_current_, 0.0f, m.max_scroll);
+}
+
+void LittyApp::scroll_tabs_by(float delta) {
+    const TabStripMetrics m = tab_strip_metrics();
+    if (!m.overflow) {
+        return;
+    }
+    tab_scroll_target_ = std::clamp(tab_scroll_target_ + delta, 0.0f, m.max_scroll);
+    ensure_ui_anim_timer();
+    if (window_) {
+        (void)window_->request_frame();
+    }
+}
+
+void LittyApp::ensure_tab_visible(std::size_t index) {
+    if (index >= sessions_.size()) {
+        return;
+    }
+    const TabStripMetrics m = tab_strip_metrics();
+    if (!m.overflow) {
+        tab_scroll_target_ = 0.0f;
+        return;
+    }
+    const float clip_w = m.clip_right - m.clip_x;
+    const float left = static_cast<float>(index) * m.slot_width;
+    const float right = left + m.tab_width;
+    float target = tab_scroll_target_;
+    if (left < target) {
+        target = left;
+    } else if (right > target + clip_w) {
+        target = right - clip_w;
+    }
+    tab_scroll_target_ = std::clamp(target, 0.0f, m.max_scroll);
+    ensure_ui_anim_timer();
+}
+
+void LittyApp::ensure_active_tab_visible() {
+    ensure_tab_visible(active_);
+}
+
+void LittyApp::close_tab_by_index(std::size_t index) {
+    if (index >= sessions_.size()) {
+        return;
+    }
+    schedule_session_close(*sessions_[index]);
+    if (window_) {
+        (void)window_->request_frame();
+    }
+}
+
+bool LittyApp::handle_top_bar_pointer(const PointerEvent &event) {
+    if (window_ == nullptr || event.type != libliui::core::PointerEventType::press) {
+        return false;
+    }
+    using libliui::core::PointerButton;
+    const bool left = event.button == PointerButton::left;
+    const bool right = event.button == PointerButton::right;
+    const bool middle = event.button == PointerButton::middle;
+    const TabStripMetrics m = tab_strip_metrics();
+
+    // "+" slot (always reserved, icon revealed on hover).
+    if (event.x >= m.plus_x && event.x < m.plus_x + kPlusSlotWidth) {
+        if (left) {
+            plus_pressed_ = true;
+            (void)add_session(true);
+            ensure_ui_anim_timer();
+        }
+        return true;
+    }
+
+    if (m.overflow) {
+        const float step = std::max(120.0f, (m.clip_right - m.clip_x) * 0.6f);
+        if (event.x >= m.prev_btn_x && event.x < m.prev_btn_x + kArrowSlotWidth) {
+            if (left) {
+                scroll_tabs_by(-step);
+            }
+            return true;
+        }
+        if (event.x >= m.next_btn_x && event.x < m.next_btn_x + kArrowSlotWidth) {
+            if (left) {
+                scroll_tabs_by(step);
+            }
+            return true;
+        }
+    }
+
+    if (event.x >= m.clip_x && event.x < m.clip_right) {
+        for (const TabItemRect &item : tab_item_rects()) {
+            if (!item.visible) {
+                continue;
+            }
+            const float left_bound = std::max(item.x, m.clip_x);
+            const float right_bound = std::min(item.x + item.width, m.clip_right);
+            if (event.x < left_bound || event.x >= right_bound) {
+                continue;
+            }
+            const float close_left = item.x + item.width - 28.0f;
+            const float close_right = item.x + item.width - 4.0f;
+            if (left && item.close_visible &&
+                event.x >= close_left && event.x <= close_right) {
+                close_tab_by_index(item.index);
+                return true;
+            }
+            if (middle) {
+                close_tab_by_index(item.index);
+                return true;
+            }
+            if (right) {
+                open_tab_menu(event.x, event.y, item.index);
+                return true;
+            }
+            if (left) {
+                activate_session(item.index);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void LittyApp::ensure_ui_anim_timer() {
+    if (ui_anim_timer_ || app_ == nullptr) {
+        return;
+    }
+    auto timer = app_->add_timer(
+        std::chrono::milliseconds(16), std::chrono::milliseconds(16),
+        [this] { tick_ui_anim(); });
+    if (!timer) {
+        return;
+    }
+    ui_anim_stop_posted_ = false;
+    ui_anim_timer_.emplace(std::move(*timer));
+}
+
+void LittyApp::tick_ui_anim() {
+    const float target_alpha = pointer_over_plus_ ? 1.0f : 0.0f;
+    plus_alpha_ += (target_alpha - plus_alpha_) * 0.28f;
+    if (std::abs(target_alpha - plus_alpha_) < 0.01f) {
+        plus_alpha_ = target_alpha;
+    }
+    plus_scale_ = 0.85f + 0.15f * plus_alpha_;
+
+    tab_scroll_current_ +=
+        (tab_scroll_target_ - tab_scroll_current_) * 0.32f;
+    if (std::abs(tab_scroll_target_ - tab_scroll_current_) < 0.4f) {
+        tab_scroll_current_ = tab_scroll_target_;
+    }
+
+    if (window_) {
+        (void)window_->request_frame();
+    }
+
+    const float blur_t = settings_.blur ? 1.0f : 0.0f;
+    switch_blur_anim_ += (blur_t - switch_blur_anim_) * 0.28f;
+    if (std::abs(blur_t - switch_blur_anim_) < 0.01f) switch_blur_anim_ = blur_t;
+    const float blink_t = settings_.cursor_blink ? 1.0f : 0.0f;
+    switch_blink_anim_ += (blink_t - switch_blink_anim_) * 0.28f;
+    if (std::abs(blink_t - switch_blink_anim_) < 0.01f) switch_blink_anim_ = blink_t;
+
+    const bool done = (plus_alpha_ == target_alpha) &&
+                      (tab_scroll_current_ == tab_scroll_target_) &&
+                      (switch_blur_anim_ == blur_t) &&
+                      (switch_blink_anim_ == blink_t);
+    if (done && !ui_anim_stop_posted_ && app_ != nullptr) {
+        ui_anim_stop_posted_ = true;
+        (void)app_->post(&LittyApp::ui_anim_stop_task, this);
+    }
+}
+
+void LittyApp::ui_anim_stop_task(void *userdata) {
+    auto *self = static_cast<LittyApp *>(userdata);
+    if (self == nullptr) {
+        return;
+    }
+    self->ui_anim_stop_posted_ = false;
+    const float target_alpha = self->pointer_over_plus_ ? 1.0f : 0.0f;
+    const bool plus_done = std::abs(self->plus_alpha_ - target_alpha) < 1e-6f;
+    const float blur_t = self->settings_.blur ? 1.0f : 0.0f;
+    const float blink_t = self->settings_.cursor_blink ? 1.0f : 0.0f;
+    const bool scroll_done =
+        std::abs(self->tab_scroll_target_ - self->tab_scroll_current_) < 1e-6f &&
+        std::abs(self->switch_blur_anim_ - blur_t) < 1e-6f &&
+        std::abs(self->switch_blink_anim_ - blink_t) < 1e-6f;
+    // Never destroy the timer from its own callback; if new motion resumed
+    // meanwhile, keep it running.
+    if (plus_done && scroll_done) {
+        self->ui_anim_timer_.reset();
+    }
+}
+
+void LittyApp::update_pointer_hover(const PointerEvent &event) {
+    using libliui::core::PointerEventType;
+    if (event.type == PointerEventType::leave) {
+        pointer_in_window_ = false;
+        pointer_over_plus_ = false;
+    } else {
+        pointer_x_ = event.x;
+        pointer_y_ = event.y;
+        pointer_in_window_ =
+            event.x >= 0.0f && event.x < window_width_ &&
+            event.y >= 0.0f && event.y < window_height_;
+        const TabStripMetrics m = tab_strip_metrics();
+        pointer_over_plus_ =
+            pointer_in_window_ && !context_menu_open_ &&
+            event.x >= m.plus_x && event.x < m.plus_x + kPlusSlotWidth &&
+            event.y >= 0.0f && event.y < theme_.top_bar_height;
+    }
+    const float target_alpha = pointer_over_plus_ ? 1.0f : 0.0f;
+    if (std::abs(target_alpha - plus_alpha_) > 1e-4f) {
+        ensure_ui_anim_timer();
+    }
+}
+
+void LittyApp::update_cursor_shape(float x, float y, bool in_top_bar) {
+    if (window_ == nullptr) {
+        return;
+    }
+    libliui::core::Cursor target = libliui::core::Cursor::arrow;
+    if (!context_menu_open_) {
+        if (in_top_bar) {
+            const TabStripMetrics m = tab_strip_metrics();
+            bool interactive = (x >= m.plus_x && x < m.plus_x + kPlusSlotWidth);
+            if (m.overflow &&
+                ((x >= m.prev_btn_x && x < m.prev_btn_x + kArrowSlotWidth) ||
+                 (x >= m.next_btn_x && x < m.next_btn_x + kArrowSlotWidth))) {
+                interactive = true;
+            }
+            for (const TabItemRect &item : tab_item_rects()) {
+                if (item.visible && x >= std::max(item.x, m.clip_x) &&
+                    x < std::min(item.x + item.width, m.clip_right)) {
+                    interactive = true;
+                    break;
+                }
+            }
+            const float control = theme_.control_width;
+            if (x >= window_width_ - 3.0f * control) {
+                interactive = true;
+            }
+            if (interactive) {
+                target = libliui::core::Cursor::pointer;
+            }
+        } else if (y >= theme_.top_bar_height) {
+            target = libliui::core::Cursor::text;
+        }
+    }
+    if (!cursor_initialized_ || target != applied_cursor_) {
+        (void)window_->set_cursor(target);
+        applied_cursor_ = target;
+        cursor_initialized_ = true;
+    }
+}
+
+std::vector<OverlayMenuItem> LittyApp::overlay_menu_items() const {
+    std::vector<OverlayMenuItem> items;
+    if (context_menu_is_tab_) {
+        items.push_back({"new_tab", "新建标签页", "Ctrl+Shift+T", true, false});
+        items.push_back({"close_tab", "关闭此标签页", "Ctrl+Shift+W",
+                         context_menu_tab_ < sessions_.size(), false});
+        items.push_back({"close_others", "关闭其它标签页", "",
+                         sessions_.size() > 1, false});
+        // Bottom separated Settings entry (no global menu bar).
+        items.push_back({"sep_settings", "", "", false, true});
+        items.push_back({"settings", "设置", "Ctrl+,", true, false});
+        return items;
+    }
+    const Session *s = active_session();
+    const bool has_sel =
+        s != nullptr && s->terminal != nullptr && s->terminal->has_selection();
+    items.push_back({"copy", "复制", "Ctrl+Shift+C", has_sel, false});
+    items.push_back({"paste", "粘贴", "Ctrl+Shift+V", true, false});
+    items.push_back({"select_all", "全选", "", true, false});
+    items.push_back({"sep_main", "", "", false, true});
+    items.push_back({"new_tab", "新建标签页", "Ctrl+Shift+T", true, false});
+    items.push_back({"close_tab", "关闭当前标签页", "Ctrl+Shift+W",
+                     s != nullptr, false});
+    // Bottom separated Settings entry (no global menu bar).
+    items.push_back({"sep_settings", "", "", false, true});
+    items.push_back({"settings", "设置", "Ctrl+,", true, false});
+    return items;
+}
+
+OverlayInputs LittyApp::current_overlay_inputs() const {
+    OverlayInputs in{};
+    in.light_theme = active_light_theme_;
+    in.hover_id = menu_hover_id_;
+    in.theme_mode = settings_.theme_mode;
+    in.blur = settings_.blur;
+    in.blur_anim = switch_blur_anim_;
+    in.cursor_blink = settings_.cursor_blink;
+    in.blink_anim = switch_blink_anim_;
+    in.font_size = settings_.font_size;
+    return in;
+}
+
+void LittyApp::refresh_overlay_plan() {
+    const OverlayInputs in = current_overlay_inputs();
+    if (settings_open_) {
+        if (xun_overlay_.solve_settings(in, window_width_, window_height_)) {
+            overlay_ox_ = std::floor((window_width_ - xun_overlay_.width()) * 0.5f);
+            overlay_oy_ = std::floor((window_height_ - xun_overlay_.height()) * 0.5f);
+        }
+        return;
+    }
+    if (context_menu_open_) {
+        if (xun_overlay_.solve_menu(overlay_menu_items(), in,
+                                    window_width_, window_height_)) {
+            overlay_ox_ = std::clamp(context_menu_x_, 4.0f,
+                                     std::max(4.0f, window_width_ - xun_overlay_.width() - 4.0f));
+            overlay_oy_ = std::clamp(context_menu_y_, 4.0f,
+                                     std::max(4.0f, window_height_ - xun_overlay_.height() - 4.0f));
+        }
+    }
+}
+
+void LittyApp::draw_overlay(Canvas &canvas) {
+    if (context_menu_open_ || settings_open_) {
+        xun_overlay_.draw(canvas.native_handle(), overlay_ox_, overlay_oy_,
+                          current_overlay_inputs());
+    }
+}
+
+void LittyApp::open_terminal_menu(float x, float y) {
+    if (pending_authorization_ || settings_open_) {
+        return;
+    }
+    context_menu_is_tab_ = false;
+    context_menu_tab_ = active_;
+    context_menu_x_ = x;
+    context_menu_y_ = y;
+    menu_hover_id_.clear();
+    context_menu_open_ = true;
+    refresh_overlay_plan();
+    if (window_) {
+        (void)window_->request_frame();
+    }
+}
+
+void LittyApp::open_tab_menu(float x, float y, std::size_t tab_index) {
+    if (pending_authorization_ || settings_open_ || tab_index >= sessions_.size()) {
+        return;
+    }
+    activate_session(tab_index);
+    context_menu_is_tab_ = true;
+    context_menu_tab_ = tab_index;
+    context_menu_x_ = x;
+    context_menu_y_ = std::max(y, theme_.top_bar_height + 2.0f);
+    menu_hover_id_.clear();
+    context_menu_open_ = true;
+    refresh_overlay_plan();
+    if (window_) {
+        (void)window_->request_frame();
+    }
+}
+
+void LittyApp::close_context_menu() {
+    context_menu_open_ = false;
+    menu_hover_id_.clear();
+    if (window_) {
+        (void)window_->request_frame();
+    }
+}
+
+void LittyApp::run_context_menu_action(const std::string &id, std::size_t tab_index) {
+    if (id == "copy") {
+        copy_selection();
+    } else if (id == "paste") {
+        request_paste();
+    } else if (id == "select_all") {
+        if (Session *s = active_session(); s != nullptr && s->terminal != nullptr &&
+            rows_ > 0 && cols_ > 0) {
+            (void)s->terminal->select_range(0, 0, rows_ - 1, cols_ - 1);
+        }
+    } else if (id == "new_tab") {
+        (void)add_session(true);
+    } else if (id == "close_tab") {
+        close_tab_by_index(tab_index);
+    } else if (id == "close_others") {
+        if (tab_index < sessions_.size()) {
+            for (std::size_t i = sessions_.size(); i-- > 0;) {
+                if (i != tab_index) {
+                    schedule_session_close(*sessions_[i]);
+                }
+            }
+        }
+    } else if (id == "settings") {
+        open_settings();
+        return;
+    }
+    if (window_) {
+        (void)window_->request_frame();
+    }
+}
+
+void LittyApp::open_settings() {
+    close_context_menu();
+    settings_open_ = true;
+    menu_hover_id_.clear();
+    switch_blur_anim_ = settings_.blur ? 1.0f : 0.0f;
+    switch_blink_anim_ = settings_.cursor_blink ? 1.0f : 0.0f;
+    refresh_overlay_plan();
+    if (window_) {
+        (void)window_->request_frame();
+    }
+}
+
+void LittyApp::close_settings() {
+    settings_open_ = false;
+    menu_hover_id_.clear();
+    if (window_) {
+        (void)window_->set_cursor(libliui::core::Cursor::arrow);
+        applied_cursor_ = libliui::core::Cursor::arrow;
+        cursor_initialized_ = true;
+        (void)window_->request_frame();
+    }
+}
+
+void LittyApp::apply_settings_now() {
+    Theme next;
+    if (settings_.theme_mode == 1) {
+        next = light_theme();
+        active_light_theme_ = true;
+    } else if (settings_.theme_mode == 2) {
+        const std::uint32_t scheme = Application::read_color_scheme().value_or(1);
+        next = theme_for_scheme(scheme);
+        active_light_theme_ = (scheme == 2);
+    } else {
+        next = default_theme();
+        active_light_theme_ = false;
+    }
+    next.font_size = settings_.font_size;
+    theme_ = next;
+    for (auto &s : sessions_) {
+        if (s->terminal != nullptr) {
+            s->terminal->set_theme(theme_);
+            s->blink_phase = true;
+        }
+    }
+    if (window_ != nullptr) {
+        (void)window_->set_background_blur(settings_.blur);
+        (void)window_->request_frame();
+    }
+    sync_color_scheme_watch();
+}
+
+void LittyApp::sync_color_scheme_watch() {
+    if (settings_.theme_mode != 2) {
+        // Only reset outside the watch callback itself (theme_mode==2 never resets).
+        if (color_scheme_watch_) {
+            color_scheme_watch_.reset();
+        }
+        return;
+    }
+    if (color_scheme_watch_ || app_ == nullptr) {
+        return;
+    }
+    auto watch = app_->watch_color_scheme([this](std::uint32_t /*scheme*/) {
+        if (settings_.theme_mode == 2) {
+            apply_settings_now();
+            if (window_) {
+                (void)window_->request_frame();
+            }
+        }
+    });
+    if (watch) {
+        color_scheme_watch_.emplace(std::move(*watch));
+    }
+}
+
+void LittyApp::draw_top_bar_tooltip(Canvas &canvas) {
+    if (context_menu_open_ || settings_open_ || !pointer_in_window_ || pointer_y_ >= theme_.top_bar_height) {
+        return;
+    }
+    const TabStripMetrics m = tab_strip_metrics();
+    std::string tip;
+    float anchor_cx = pointer_x_;
+    if (pointer_x_ >= m.plus_x && pointer_x_ < m.plus_x + kPlusSlotWidth && plus_alpha_ > 0.6f) {
+        tip = "新建标签页 (Ctrl+Shift+T)";
+        anchor_cx = m.plus_x + kPlusSlotWidth * 0.5f;
+    } else if (m.overflow && pointer_x_ >= m.prev_btn_x && pointer_x_ < m.prev_btn_x + kArrowSlotWidth) {
+        tip = "向左滚动标签";
+        anchor_cx = m.prev_btn_x + kArrowSlotWidth * 0.5f;
+    } else if (m.overflow && pointer_x_ >= m.next_btn_x && pointer_x_ < m.next_btn_x + kArrowSlotWidth) {
+        tip = "向右滚动标签";
+        anchor_cx = m.next_btn_x + kArrowSlotWidth * 0.5f;
+    }
+    if (tip.empty()) {
+        return;
+    }
+    TextStyle st{};
+    st.size = std::max(10.0f, theme_.font_size - 2.5f);
+    st.color = to_color(theme_.foreground, 0.94f);
+    st.line_height = 20.0f;
+    const auto w = canvas.measure_text(tip, st);
+    const auto metrics = canvas.text_metrics(st);
+    const float tw = (w ? *w : 160.0f) + 20.0f;
+    const float th = 26.0f;
+    float tx = anchor_cx - tw * 0.5f;
+    tx = std::clamp(tx, 4.0f, std::max(4.0f, window_width_ - tw - 4.0f));
+    const float ty = theme_.top_bar_height + 6.0f;
+    (void)canvas.draw_shadow(Rect{tx, ty, tw, th},
+                             Color{0.0f, 0.0f, 0.0f, 0.35f}, 7.0f, 8.0f);
+    (void)canvas.fill_rect(Rect{tx, ty, tw, th},
+                                 to_color(Rgb{34, 39, 48}, 0.97f), 7.0f);
+    (void)canvas.stroke_rect(Rect{tx, ty, tw, th},
+                             to_color(theme_.foreground, 0.14f), 7.0f, 1.0f);
+    if (metrics) {
+        const float baseline = ty + th - (th - metrics->line_height) * 0.5f - metrics->descent;
+        (void)canvas.draw_text(tx + 10.0f, baseline, tip, st);
+    }
 }
 
 void LittyApp::queue_pty_write(Session &session, std::string_view bytes) {
@@ -1354,7 +2249,7 @@ void LittyApp::render(Canvas &canvas, Session &session, const Snapshot &snap) {
 
     const Cursor &cursor = snap.cursor;
     const bool cursor_blink_ok =
-        !cursor.blinking || !focused_ || blink_phase_;
+        !settings_.cursor_blink || !cursor.blinking || !focused_ || blink_phase_;
     const bool show_cursor = cursor_blink_ok && cursor.visible &&
                              cursor.column < snap.cols &&
                              cursor.row < snap.rows;
@@ -1577,26 +2472,77 @@ void LittyApp::draw_chrome(Canvas &canvas) {
         Rect{close_x - 5.5f, center_y - 0.75f, 11.0f, 1.5f}, glyph, 0.75f,
         -0.785398163f);
 
-    // Session tabs: one tab per terminal session; the active tab is
-    // highlighted and clicking a tab switches sessions.
+    // Firefox-style session tabs: rounded tabs with per-tab close "x",
+    // overflow < / > controls, and hover-revealed animated "+".
+    clamp_tab_scroll();
+    const TabStripMetrics tm = tab_strip_metrics();
+    const float tab_top = 5.0f;
+    const float tab_height = top_height - tab_top;
+
+    // Overflow scroll buttons < and > at the far left/right of the tab area.
+    if (tm.overflow) {
+        const bool can_left = tab_scroll_current_ > 1.0f;
+        const bool can_right = tab_scroll_current_ < tm.max_scroll - 1.0f;
+        const float lx = tm.prev_btn_x + kArrowSlotWidth * 0.5f - 2.0f;
+        const float rx = tm.next_btn_x + kArrowSlotWidth * 0.5f + 2.0f;
+        const float ay = top_height * 0.52f;
+        if (pointer_in_window_ && pointer_y_ >= 0.0f && pointer_y_ < top_height) {
+            if (pointer_x_ >= tm.prev_btn_x && pointer_x_ < tm.prev_btn_x + kArrowSlotWidth) {
+                (void)canvas.fill_rect(Rect{tm.prev_btn_x + 2.0f, tab_top, kArrowSlotWidth - 4.0f, tab_height - 4.0f},
+                                             to_color(theme_.foreground, 0.08f), 6.0f);
+            }
+            if (pointer_x_ >= tm.next_btn_x && pointer_x_ < tm.next_btn_x + kArrowSlotWidth) {
+                (void)canvas.fill_rect(Rect{tm.next_btn_x + 2.0f, tab_top, kArrowSlotWidth - 4.0f, tab_height - 4.0f},
+                                             to_color(theme_.foreground, 0.08f), 6.0f);
+            }
+        }
+        const Color lc = to_color(theme_.foreground, can_left ? 0.85f : 0.30f);
+        const Color rc = to_color(theme_.foreground, can_right ? 0.85f : 0.30f);
+        // "<" chevron with both strokes meeting at the tip (lx, ay)
+        (void)canvas.fill_rect_rotated(Rect{lx + 3.0f - 4.25f, ay - 3.0f - 0.85f, 8.5f, 1.7f}, lc, 0.85f, -0.785398163f);
+        (void)canvas.fill_rect_rotated(Rect{lx + 3.0f - 4.25f, ay + 3.0f - 0.85f, 8.5f, 1.7f}, lc, 0.85f, 0.785398163f);
+        // ">" chevron with both strokes meeting at the tip (rx, ay)
+        (void)canvas.fill_rect_rotated(Rect{rx - 3.0f - 4.25f, ay - 3.0f - 0.85f, 8.5f, 1.7f}, rc, 0.85f, 0.785398163f);
+        (void)canvas.fill_rect_rotated(Rect{rx - 3.0f - 4.25f, ay + 3.0f - 0.85f, 8.5f, 1.7f}, rc, 0.85f, -0.785398163f);
+    }
+
     TextStyle title_style{};
     title_style.size = std::max(10.0f, theme_.font_size - 2.0f);
     title_style.line_height = std::max(14.0f, theme_.line_height - 4.0f);
-    const float tab_top = 5.0f;
-    const float tab_height = top_height - tab_top;
     const auto metrics = canvas.text_metrics(title_style);
-    for (const TabRect &tab : tab_rects()) {
-        if (tab.index >= sessions_.size()) {
+
+    // Tab backgrounds (clipped) first, then labels and close buttons inside clip.
+    (void)canvas.push_clip(Rect{tm.clip_x, 0.0f, std::max(0.0f, tm.clip_right - tm.clip_x), top_height});
+    for (const TabItemRect &tab : tab_item_rects()) {
+        if (!tab.visible || tab.index >= sessions_.size()) {
             continue;
         }
         const bool is_active = tab.index == active_;
         const Session &item = *sessions_[tab.index];
+        const bool tab_hovered = pointer_in_window_ && !context_menu_open_ &&
+            pointer_y_ >= tab_top && pointer_y_ < top_height &&
+            pointer_x_ >= std::max(tab.x, tm.clip_x) &&
+            pointer_x_ < std::min(tab.x + tab.width, tm.clip_right);
+
+        Color bg;
+        if (active_light_theme_) {
+            bg = is_active ? to_color(theme_.background, 1.0f)
+                           : to_color(theme_.bar_background, tab_hovered ? 0.75f : 0.55f);
+        } else {
+            bg = is_active ? to_color(Rgb{36, 43, 54}, 1.0f)
+                           : to_color(theme_.background, tab_hovered ? 0.72f : 0.42f);
+        }
         (void)canvas.fill_rect_radii(
-            Rect{tab.x, tab_top, tab.width, tab_height},
-            to_color(theme_.background, is_active ? 1.0f : 0.45f),
-            std::array<float, 4>{8.0f, 8.0f, 0.0f, 0.0f});
+            Rect{tab.x, tab_top, tab.width, tab_height - 2.0f},
+            bg, std::array<float, 4>{9.0f, 9.0f, 0.0f, 0.0f});
+        if (is_active) {
+            (void)canvas.fill_rect(
+                Rect{tab.x + 10.0f, top_height - 3.0f, std::max(0.0f, tab.width - 20.0f), 2.0f},
+                to_color(theme_.cursor, 0.85f));
+        }
+
         TextStyle style = title_style;
-        style.color = to_color(theme_.foreground, is_active ? 0.92f : 0.62f);
+        style.color = to_color(theme_.foreground, is_active ? 0.94f : 0.64f);
         std::string label =
             !item.label.empty()
                 ? item.label
@@ -1605,13 +2551,13 @@ void LittyApp::draw_chrome(Canvas &canvas) {
             const auto measured = canvas.measure_text(text, style);
             return measured ? *measured : 0.0f;
         };
-        const float max_text = std::max(0.0f, tab.width - 20.0f);
+        // Reserve right 30px for the close "x" button.
+        const float max_text = std::max(0.0f, tab.width - 38.0f);
         float advance = measure(label);
         while (!label.empty() && advance > max_text) {
             label.pop_back();
             while (!label.empty() &&
-                   (static_cast<unsigned char>(label.back()) & 0xc0u) ==
-                       0x80u) {
+                   (static_cast<unsigned char>(label.back()) & 0xc0u) == 0x80u) {
                 label.pop_back();
             }
             advance = measure(label);
@@ -1619,10 +2565,49 @@ void LittyApp::draw_chrome(Canvas &canvas) {
         if (metrics && !label.empty()) {
             const float baseline =
                 tab_top + tab_height -
-                (tab_height - metrics->line_height) * 0.5f -
-                metrics->descent;
-            (void)canvas.draw_text(tab.x + 10.0f, baseline, label, style);
+                (tab_height - metrics->line_height) * 0.5f - metrics->descent;
+            (void)canvas.draw_text(tab.x + 11.0f, baseline, label, style);
         }
+
+        // Close "x" at the far right of this tab.
+        if (tab.close_visible) {
+            const float ccx = tab.x + tab.width - 14.0f;
+            const float ccy = tab_top + (tab_height - 2.0f) * 0.5f;
+            const bool x_hovered = tab_hovered &&
+                pointer_x_ >= tab.x + tab.width - 28.0f &&
+                pointer_x_ <= tab.x + tab.width - 4.0f;
+            if (x_hovered) {
+                (void)canvas.fill_rect(
+                    Rect{ccx - 10.0f, ccy - 10.0f, 20.0f, 20.0f},
+                    to_color(theme_.foreground, 0.14f), 10.0f);
+            }
+            const Color xc = to_color(theme_.foreground,
+                                      x_hovered ? 0.95f : (is_active ? 0.72f : 0.46f));
+            (void)canvas.fill_rect_rotated(
+                Rect{ccx - 4.5f, ccy - 0.75f, 9.0f, 1.5f}, xc, 0.75f, 0.785398163f);
+            (void)canvas.fill_rect_rotated(
+                Rect{ccx - 4.5f, ccy - 0.75f, 9.0f, 1.5f}, xc, 0.75f, -0.785398163f);
+        }
+    }
+    (void)canvas.pop_clip();
+
+    // Hover-revealed animated "+" button inside its reserved slot.
+    if (plus_alpha_ > 0.004f) {
+        const float pcx = tm.plus_x + kPlusSlotWidth * 0.5f;
+        const float pcy = top_height * 0.5f;
+        const bool hover_bg = pointer_over_plus_ && !context_menu_open_;
+        if (hover_bg || plus_pressed_) {
+            (void)canvas.fill_rect(
+                Rect{tm.plus_x + 2.0f, tab_top, kPlusSlotWidth - 4.0f, tab_height - 4.0f},
+                to_color(theme_.cursor, (plus_pressed_ ? 0.22f : 0.12f) * plus_alpha_),
+                7.0f);
+        }
+        const float half_len = 6.5f * plus_scale_;
+        const Color pc = to_color(theme_.foreground, 0.95f * plus_alpha_);
+        (void)canvas.fill_rect(
+            Rect{pcx - half_len, pcy - 0.9f, half_len * 2.0f, 1.8f}, pc, 0.9f);
+        (void)canvas.fill_rect(
+            Rect{pcx - 0.9f, pcy - half_len, 1.8f, half_len * 2.0f}, pc, 0.9f);
     }
 
     if (show_bar && !agent_status_.empty()) {
@@ -1641,6 +2626,8 @@ void LittyApp::draw_chrome(Canvas &canvas) {
                                    status_style);
         }
     }
+    draw_top_bar_tooltip(canvas);
+    draw_overlay(canvas);
 }
 
 int LittyApp::run(const Options &options) {
@@ -1670,6 +2657,10 @@ int LittyApp::run(const Options &options) {
             "(install ttf-jetbrains-mono-nerd and noto-fonts-cjk)\n");
         return 1;
     }
+    settings_ = load_settings();
+    switch_blur_anim_ = settings_.blur ? 1.0f : 0.0f;
+    switch_blink_anim_ = settings_.cursor_blink ? 1.0f : 0.0f;
+    (void)xun_overlay_.set_fonts(fonts);
 
     Window::Callbacks callbacks;
     callbacks.frame = [this](Canvas &canvas) { on_frame(canvas); };
@@ -1739,6 +2730,7 @@ int LittyApp::run(const Options &options) {
     (void)window_->set_decoration_mode(DecorationMode::client_side);
     (void)window_->set_transparent(true);
     (void)window_->set_background_blur(true);
+    apply_settings_now();
 
     lap_ = std::make_unique<Lap>();
     LapOps ops;

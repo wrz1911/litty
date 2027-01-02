@@ -1,0 +1,498 @@
+#include "overlay_xun.hpp"
+
+#include <cstdio>
+
+#include <libliui/core/canvas.h>
+#include <libliui/xun_json.hpp>
+#include <nlohmann/json.hpp>
+
+namespace litty {
+namespace {
+
+using nlohmann::json;
+
+json size_fill() {
+    return json{{"mode", "fill"}};
+}
+
+json size_hug() {
+    return json{{"mode", "hug"}};
+}
+
+json size_fixed(float value) {
+    return json{{"mode", "fixed"}, {"value", value}};
+}
+
+json make_text(const std::string &id, const std::string &text,
+               const std::string &role, const std::string &color,
+               bool fill_width = false) {
+    json layout = {{"width", fill_width ? size_fill() : size_hug()},
+                   {"height", size_hug()},
+                   {"overflow", "ellipsis"}};
+    return json{{"id", id},
+                {"kind", "text"},
+                {"role", role},
+                {"layout", std::move(layout)},
+                {"text", text},
+                {"style", json{{"text_color", color}}}};
+}
+
+json make_row_item(const OverlayMenuItem &item, const std::string &node_id,
+                   const std::string &hover_id) {
+    const std::string state =
+        !item.enabled ? "disabled" : (node_id == hover_id ? "hover" : "none");
+    json layout = {{"width", size_fill()},
+                   {"height", size_fixed(32.0f)},
+                   {"padding", {{"left", 10}, {"right", 10}}},
+                   {"align_y", "center"}};
+    json lbl = make_text("lbl:" + node_id, item.label, "body",
+                         item.enabled ? "text" : "text_dim", true);
+    json children = json::array({lbl});
+    if (!item.shortcut.empty()) {
+        children.push_back(make_text("key:" + node_id, item.shortcut,
+                                     "caption", "text_dim", false));
+    }
+    return json{{"id", node_id},
+                {"kind", "row"},
+                {"layout", std::move(layout)},
+                {"style", json{{"radius", 6.0}}},
+                {"state", state},
+                {"state_style", json{{"hover", json{{"custom_fill", "menu_hover"}}}}},
+                {"children", std::move(children)}};
+}
+
+json make_separator(const std::string &id) {
+    json line = {{"id", "line:" + id},
+                 {"kind", "custom"},
+                 {"leaf", "litty.hline"},
+                 {"layout", {{"width", size_fill()}, {"height", size_fixed(1.0f)}}}};
+    return json{{"id", "sep:" + id},
+                {"kind", "column"},
+                {"layout", {{"width", size_fill()},
+                            {"height", size_hug()},
+                            {"padding", {{"top", 4}, {"bottom", 4}}}}},
+                {"children", json::array({std::move(line)})}};
+}
+
+json make_theme_seg_button(int index, const char *label, const OverlayInputs &in) {
+    const bool selected = in.theme_mode == index;
+    const std::string id = "theme:" + std::to_string(index);
+    const std::string state =
+        selected ? "selected" : (in.hover_id == id ? "hover" : "none");
+    json text = make_text("tseg_lbl:" + std::to_string(index), label, "caption",
+                          selected ? "on_accent" : "text", false);
+    return json{{"id", id},
+                {"kind", "row"},
+                {"layout", {{"width", size_fixed(82.0f)},
+                            {"height", size_fixed(30.0f)},
+                            {"align_x", "center"},
+                            {"align_y", "center"}}},
+                {"style", json{{"radius", 7.0}}},
+                {"state", state},
+                {"state_style", json{{"selected", json{{"fill", "accent"}}},
+                                     {"hover", json{{"custom_fill", "menu_hover"}}}}},
+                {"children", json::array({std::move(text)})}};
+}
+
+json make_switch_row(const std::string &row_id, const std::string &label,
+                     const std::string &sw_id) {
+    json lbl = make_text("lbl:" + sw_id, label, "body", "text", true);
+    json sw = {{"id", sw_id},
+               {"kind", "custom"},
+               {"leaf", "litty.switch"},
+               {"layout", {{"width", size_fixed(42.0f)}, {"height", size_fixed(24.0f)}}}};
+    return json{{"id", row_id},
+                {"kind", "row"},
+                {"layout", {{"width", size_fill()},
+                            {"height", size_fixed(32.0f)},
+                            {"align_y", "center"}}},
+                {"children", json::array({std::move(lbl), std::move(sw)})}};
+}
+
+json make_step_button(const std::string &id, const char *symbol, bool enabled,
+                      const std::string &hover_id) {
+    const std::string state =
+        !enabled ? "disabled" : (id == hover_id ? "hover" : "none");
+    return json{{"id", id},
+                {"kind", "row"},
+                {"layout", {{"width", size_fixed(30.0f)},
+                            {"height", size_fixed(28.0f)},
+                            {"align_x", "center"},
+                            {"align_y", "center"}}},
+                {"style", json{{"radius", 7.0}, {"fill", "surface"}}},
+                {"state", state},
+                {"state_style", json{{"hover", json{{"custom_fill", "menu_hover"}}}}},
+                {"children", json::array({make_text("lbl:" + id, symbol, "body",
+                                                    enabled ? "text" : "text_dim")})}};
+}
+
+std::optional<libliui::ui::Theme> make_xun_theme(bool light) {
+    auto base = libliui::ui::Theme::create(
+        light ? libliui::ui::ThemeKind::light : libliui::ui::ThemeKind::dark);
+    if (!base) {
+        return std::nullopt;
+    }
+    auto t1 = base->with_custom_color(
+        "menu_glass",
+        light ? libliui::core::Color{0.965f, 0.972f, 0.98f, 0.98f}
+              : libliui::core::Color{0.115f, 0.13f, 0.155f, 0.97f});
+    if (!t1) return std::nullopt;
+    auto t2 = t1->with_custom_color(
+        "menu_hover",
+        light ? libliui::core::Color{0.12f, 0.35f, 0.78f, 0.10f}
+              : libliui::core::Color{0.56f, 0.71f, 1.0f, 0.22f});
+    if (!t2) return std::nullopt;
+    auto t3 = t2->with_color(
+        libliui::ui::ThemeColor::accent,
+        light ? libliui::core::Color{0.16f, 0.41f, 0.77f, 1.0f}
+              : libliui::core::Color{0.36f, 0.58f, 0.94f, 1.0f});
+    if (!t3) return std::nullopt;
+    auto t4 = t3->with_color(libliui::ui::ThemeColor::on_accent,
+                             libliui::core::Color{1.0f, 1.0f, 1.0f, 1.0f});
+    if (!t4) return std::nullopt;
+    auto t5 = t4->with_color(
+        libliui::ui::ThemeColor::surface,
+        light ? libliui::core::Color{0.90f, 0.92f, 0.95f, 1.0f}
+              : libliui::core::Color{0.17f, 0.195f, 0.23f, 1.0f});
+    if (!t5) return std::nullopt;
+    return std::move(*t5);
+}
+
+libliui_result draw_switch_leaf(libliui_core_canvas *canvas,
+                                const libliui::xun::SolvedNode &node,
+                                bool on, float anim) {
+    const float w = node.box.width;
+    const float h = node.box.height;
+    const float r = h * 0.5f;
+    libliui_color track{};
+    track.r = on ? 0.35f + 0.3f * (1.0f - anim) : 0.32f;
+    track.g = on ? 0.55f : 0.36f;
+    track.b = on ? 0.92f : 0.42f;
+    track.a = 1.0f;
+    if (!on) {
+        // Off track uses a neutral fill independent of on/off blend.
+        track.r = 0.34f; track.g = 0.37f; track.b = 0.42f; track.a = 0.85f;
+    } else {
+        // Smooth blend between off and accent (blue-ish cyan matching litty cursor).
+        const float a = anim;
+        track.r = (0.34f + (0.30f - 0.34f) * a);
+        track.g = (0.37f + (0.55f - 0.37f) * a);
+        track.b = (0.42f + (0.92f - 0.42f) * a);
+        track.a = 1.0f;
+    }
+    if (libliui_core_canvas_fill_rect(
+            canvas, libliui_rect{node.box.x, node.box.y, w, h}, track, r) !=
+        LIBLIUI_RESULT_OK) {
+        return LIBLIUI_RESULT_INTERNAL;
+    }
+    const float knob = h - 6.0f;
+    const float kx = node.box.x + 3.0f + anim * (w - knob - 6.0f);
+    const libliui_color white{0.98f, 0.98f, 1.0f, 1.0f};
+    return libliui_core_canvas_fill_rect(
+        canvas, libliui_rect{kx, node.box.y + 3.0f, knob, knob}, white,
+        knob * 0.5f);
+}
+
+} // namespace
+
+struct OverlayXun::Impl {
+    std::optional<libliui::xun::Engine> engine;
+};
+
+OverlayXun::OverlayXun() : impl_(std::make_unique<Impl>()) {
+    auto engine = libliui::xun::Engine::create();
+    if (engine) {
+        impl_->engine.emplace(std::move(*engine));
+    }
+}
+
+OverlayXun::~OverlayXun() = default;
+
+bool OverlayXun::set_fonts(const libliui_core_font_desc &fonts) {
+    if (!impl_->engine) {
+        return false;
+    }
+    return impl_->engine->set_fonts(&fonts).has_value();
+}
+
+float OverlayXun::width() const noexcept {
+    return plan_ ? plan_->root.box.width : 0.0f;
+}
+
+float OverlayXun::height() const noexcept {
+    return plan_ ? plan_->root.box.height : 0.0f;
+}
+
+bool OverlayXun::solve_menu(const std::vector<OverlayMenuItem> &items,
+                            const OverlayInputs &in, float max_w, float max_h) {
+    plan_.reset();
+    if (!impl_->engine) {
+        return false;
+    }
+    json children = json::array();
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (items[i].separator) {
+            children.push_back(make_separator(std::to_string(i)));
+        } else {
+            children.push_back(
+                make_row_item(items[i], "item:" + items[i].id, in.hover_id));
+        }
+    }
+    json root = {{"id", "menu_root"},
+                 {"kind", "column"},
+                 {"role", "panel"},
+                 {"layout",
+                  {{"width", size_fixed(262.0f)},
+                   {"height", size_hug()},
+                   {"padding",
+                    {{"left", 6}, {"right", 6}, {"top", 6}, {"bottom", 6}}},
+                   {"gap", 2}}},
+                 {"style",
+                  {{"custom_fill", "menu_glass"},
+                   {"custom_border", "line"},
+                   {"border_width", 1.0},
+                   {"radius", 11.0}}}};
+    root["children"] = std::move(children);
+    const json scene_json = {{"revision", 1}, {"root", root}};
+    auto scene = libliui::xun::json::scene_from_json(scene_json.dump());
+    if (!scene) {
+        std::fprintf(stderr, "litty: xun menu JSON parse failed: %s (%s)\n",
+                     scene.error().message.c_str(), scene.error().path.c_str());
+        return false;
+    }
+    auto theme = make_xun_theme(in.light_theme);
+    if (!theme) {
+        return false;
+    }
+    auto plan = impl_->engine->solve(*theme, *scene, {max_w, max_h});
+    if (!plan) {
+        return false;
+    }
+    plan_.emplace(std::move(*plan));
+    return true;
+}
+
+bool OverlayXun::solve_settings(const OverlayInputs &in, float max_w,
+                                float max_h) {
+    plan_.reset();
+    if (!impl_->engine) {
+        return false;
+    }
+    json seg = {{"id", "seg_theme"},
+                {"kind", "row"},
+                {"layout",
+                 {{"width", size_hug()},
+                  {"height", size_hug()},
+                  {"gap", 4},
+                  {"padding", 3}}},
+                {"style", json{{"radius", 9.0}, {"fill", "surface"}}},
+                {"children",
+                 json::array({make_theme_seg_button(0, "深色", in),
+                              make_theme_seg_button(1, "浅色", in),
+                              make_theme_seg_button(2, "跟随系统", in)})}};
+    json header_close =
+        {{"id", "st:close"},
+         {"kind", "row"},
+         {"layout", {{"width", size_fixed(32.0f)},
+                     {"height", size_fixed(30.0f)},
+                     {"align_x", "center"},
+                     {"align_y", "center"}}},
+         {"style", json{{"radius", 8.0}}},
+         {"state", in.hover_id == "st:close" ? "hover" : "none"},
+         {"state_style", json{{"hover", json{{"custom_fill", "menu_hover"}}}}},
+         {"children", json::array({[]() {
+             json t = make_text("lbl:st_close", "×", "title", "text_dim");
+             t["layout"]["width"] = size_fill();
+             t["style"]["text_align"] = "center";
+             t["style"]["text_scale"] = 1.35f;
+             return t;
+         }()})}};
+
+    json title_row = {{"id", "st_header"},
+                      {"kind", "row"},
+                      {"layout", {{"width", size_fill()},
+                                  {"height", size_hug()},
+                                  {"align_y", "center"}}},
+                      {"children",
+                       json::array({make_text("st_title", "设置", "title", "text", true),
+                                    header_close})}};
+
+    json theme_lbl = make_text("lbl_theme", "主题外观", "body", "text", true);
+    json theme_row = {{"id", "row:theme"},
+                      {"kind", "row"},
+                      {"layout", {{"width", size_fill()},
+                                  {"height", size_hug()},
+                                  {"align_y", "center"}}},
+                      {"children", json::array({theme_lbl, seg})}};
+
+    json fs_val = make_text("fs:val", std::to_string(static_cast<int>(in.font_size)),
+                            "body", "text");
+    fs_val["layout"]["width"] = size_fixed(44.0f);
+    fs_val["style"]["text_align"] = "center";
+    json fs_row = {
+        {"id", "fs_row"},
+        {"kind", "row"},
+        {"layout", {{"width", size_hug()}, {"height", size_hug()}, {"gap", 6}, {"align_y", "center"}}},
+        {"children", json::array({
+            make_step_button("fs:dec", "−", in.font_size > 11.0f + 0.01f, in.hover_id),
+            fs_val,
+            make_step_button("fs:inc", "+", in.font_size < 22.0f - 0.01f, in.hover_id)
+        })}};
+    json font_lbl = make_text("lbl_font", "终端字号", "body", "text", true);
+    json font_row = {{"id", "row:font"},
+                     {"kind", "row"},
+                     {"layout", {{"width", size_fill()},
+                                 {"height", size_fixed(34.0f)},
+                                 {"align_y", "center"}}},
+                     {"children", json::array({font_lbl, fs_row})}};
+
+    json footer = make_text("st_footer", "更改自动保存 · 点击外部或 Esc 关闭",
+                            "caption", "text_dim", true);
+
+    json root = {{"id", "settings_root"},
+                 {"kind", "column"},
+                 {"role", "panel"},
+                 {"layout",
+                  {{"width", size_fixed(468.0f)},
+                   {"height", size_hug()},
+                   {"padding",
+                    {{"left", 22}, {"right", 22}, {"top", 18}, {"bottom", 18}}},
+                   {"gap", 14}}},
+                 {"style",
+                  {{"custom_fill", "menu_glass"},
+                   {"border", "line"},
+                   {"border_width", 1.0},
+                   {"radius", 14.0}}},
+                 {"children", json::array({title_row, theme_row,
+                                          make_switch_row("row:blur", "窗口背景模糊", "sw:blur"),
+                                          make_switch_row("row:blink", "光标闪烁", "sw:blink"),
+                                          font_row, footer})}};
+    auto scene = libliui::xun::json::scene_from_json(
+        json{{"revision", 2}, {"root", root}}.dump());
+    if (!scene) {
+        std::fprintf(stderr, "litty: xun settings JSON parse failed: %s (%s)\n",
+                     scene.error().message.c_str(), scene.error().path.c_str());
+        return false;
+    }
+    auto theme = make_xun_theme(in.light_theme);
+    if (!theme) {
+        return false;
+    }
+    auto plan = impl_->engine->solve(*theme, *scene, {max_w, max_h});
+    if (!plan) {
+        return false;
+    }
+    plan_.emplace(std::move(*plan));
+    return true;
+}
+
+void OverlayXun::draw(libliui_core_canvas *canvas, float ox, float oy,
+                      const OverlayInputs &in) const {
+    if (!canvas || !plan_) {
+        return;
+    }
+    // Shadow behind the panel.
+    const libliui_color shadow{0.0f, 0.0f, 0.0f, 0.42f};
+    (void)libliui_core_canvas_draw_shadow(
+        canvas, libliui_rect{ox, oy, width(), height()}, shadow, 14.0f, 22.0f);
+
+    // Note: libliui draw_text_runs draws at absolute coordinates passed in and
+    // does not apply canvas translate, whereas fill_rect does. Therefore place
+    // every solved node box/content at absolute screen coordinates explicitly.
+    libliui::xun::Plan placed = *plan_;
+    const auto offset_tree = [](auto &self, libliui::xun::SolvedNode &n,
+                                float dx, float dy) -> void {
+        n.box.x += dx;
+        n.box.y += dy;
+        n.content.x += dx;
+        n.content.y += dy;
+        for (auto &child : n.children) {
+            self(self, child, dx, dy);
+        }
+    };
+    offset_tree(offset_tree, placed.root, ox, oy);
+
+    // Custom leaf drawer (hline + animated switch track/knob).
+    const libliui::xun::LeafDrawFn leaf_draw =
+        [&in](libliui_core_canvas *target,
+              const libliui::xun::SolvedNode &node) -> libliui_result {
+        if (node.leaf == "litty.hline") {
+            const libliui_color color = in.light_theme
+                ? libliui_color{0.12f, 0.15f, 0.2f, 0.13f}
+                : libliui_color{0.86f, 0.9f, 1.0f, 0.14f};
+            return libliui_core_canvas_fill_rect(
+                target,
+                libliui_rect{node.box.x, node.box.y, node.box.width, node.box.height},
+                color, 0.0f);
+        }
+        if (node.leaf == "litty.switch") {
+            const bool is_blur = node.id == "sw:blur";
+            const bool on = is_blur ? in.blur : in.cursor_blink;
+            const float anim = is_blur ? in.blur_anim : in.blink_anim;
+            return draw_switch_leaf(target, node, on, anim);
+        }
+        return LIBLIUI_RESULT_UNSUPPORTED;
+    };
+    (void)libliui::xun::draw_plan(canvas, placed, leaf_draw, nullptr);
+}
+
+std::string OverlayXun::hit_id(float sx, float sy, float ox, float oy,
+                               bool &inside_panel) const {
+    inside_panel = false;
+    if (!plan_) {
+        return {};
+    }
+    const float lx = sx - ox;
+    const float ly = sy - oy;
+    inside_panel = lx >= 0.0f && ly >= 0.0f && lx <= width() && ly <= height();
+    if (!inside_panel || !impl_->engine) {
+        return {};
+    }
+    const auto hit = impl_->engine->hit_test(*plan_, lx, ly);
+    if (!hit.hit) {
+        return {};
+    }
+    // hit.chain is deepest-first ([label, row, root]); find the business id.
+    static constexpr const char *prefixes[] = {
+        "item:", "theme:", "sw:", "fs:", "st:"};
+    for (const std::string &id : hit.chain) {
+        for (const char *p : prefixes) {
+            const std::size_t len = std::char_traits<char>::length(p);
+            if (id.rfind(p, 0) == 0) {
+                return id;
+            }
+        }
+    }
+    return {};
+}
+
+
+std::vector<std::pair<std::string, libliui::xun::Box>>
+OverlayXun::control_boxes() const {
+    std::vector<std::pair<std::string, libliui::xun::Box>> out;
+    if (!plan_) {
+        return out;
+    }
+    std::function<void(const libliui::xun::SolvedNode &)> visit =
+        [&](const libliui::xun::SolvedNode &n) {
+            static constexpr const char *prefixes[] = {
+                "item:", "theme:", "sw:", "fs:", "st:"};
+            for (const char *p : prefixes) {
+                if (n.id.rfind(p, 0) == 0) {
+                    // Skip inner label/value subtexts that share fs:val-like ids?
+                    // Keep only interactive ids.
+                    if (n.id != "fs:val") {
+                        out.emplace_back(n.id, n.box);
+                    }
+                    break;
+                }
+            }
+            for (const auto &ch : n.children) {
+                visit(ch);
+            }
+        };
+    visit(plan_->root);
+    return out;
+}
+
+} // namespace litty

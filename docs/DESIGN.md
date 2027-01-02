@@ -320,9 +320,7 @@ LAP 即 libliui Agency Protocol。
   长跑验收（30s/阶段，`tools/longrun_check.py`）：300k 行持续输出 RSS 63.7→76.5MB、
   i915 DRM 86,188→88,240 KiB，fd/线程稳定；20 次标签开关无增长；双后台标签峰值
   98.7MB/关闭后 78.6MB；负载下 status p50 10.1ms、DRM 稳定（见 PERFORMANCE.md）。
-- **多标签页**：顶栏 tab 区每会话一个标签（标题跟随 shell、活动高亮、过长截断）；
-  Ctrl+Shift+T 新建（独立 shell/PTY）、Ctrl+Shift+W 关闭、Ctrl+Tab/Ctrl+PageDown 与
-  Ctrl+Shift+Tab/Ctrl+PageUp 切换、点击 tab 切换；各会话独立 state/PTY/写入队列，
+- **多标签页（Firefox 风格交互）**：标签区右侧槽位有鼠标划过才平滑动画浮现/移走淡出的 `+` 按钮；每个标签最右侧自带 `×` 关闭按钮（也支持中键点标签关闭）；标签过多放不下时自动在标签区左右两端出现 `<` / `>` 切换按钮（平滑滚动、不侵入最小化/最大化/关闭按钮，激活标签自动滚入可见区）；Ctrl+Shift+T 新建、Ctrl+Shift+W 关闭、Ctrl+Tab/Ctrl+PageDown 与 Ctrl+Shift+Tab/Ctrl+PageUp 切换、Alt+1..9 快捷切换、点击切换；各会话独立 state/PTY/写入队列，
   shell 退出自动移除标签，最后一个标签退出则应用退出；LAP `terminal.session.open`
   可由 Agent 创建独立 PTY 标签（title/activate，返回 `litty.terminal.N` 节点 id），
   World 同时投影所有终端的 terminal 节点；LAP 命令/动作按 `node` 寻址（默认活动标签）。
@@ -390,7 +388,8 @@ LAP 即 libliui Agency Protocol。
 - **独有差异点（当前市面终端不具备）**：Agent 直接操作 PTY（非键鼠模拟），且其输入
   回显与输出与人类输入共享同一屏幕、同一 World、同一 AT-SPI 投影；Agent 还可通过
   `terminal.session.open` 创建自己的独立 PTY 标签并按节点操作。
-- **尚未实现**：设置/配置层（含浅色主题/跟随系统开关，后期）、DSH/Node LAP 客户端（后期）。
+- **右键菜单与设置面板（2027-01-02 新增）**：无全局菜单栏，终端区/标签区右键菜单由 libliui「巽为风」JSON Scene 引擎解析布局渲染（`src/overlay_xun.cpp`），含复制/粘贴/全选/新建/关闭标签，最底部单独隔开「设置」入口；支持 `Ctrl+,` 快捷键。设置面板提供深色/浅色/跟随系统主题（默认仍深色零配置）、窗口背景模糊、光标闪烁、终端字号实时调节与 `settings.conf` 原子持久化，另有中键 PRIMARY 粘贴与光标形状自适应。
+- **长期目标（尚未实现）**：多行粘贴安全确认；chrome/菜单/设置控件的 World 语义按钮投影；回滚缓冲区搜索；默认 shell/回滚预算/字体族/连字/合成斜体等扩展设置项；分屏（Split Panes）与 DSH/Node LAP 客户端深度集成。
 
 ---
 
@@ -406,7 +405,7 @@ LAP 即 libliui Agency Protocol。
   [FONTS.md](/home/wrz/jing/libliui/docs/FONTS.md)、
   [CANVAS-CONTRACT.md](/home/wrz/jing/libliui/docs/CANVAS-CONTRACT.md)、
   [MATERIAL.md](/home/wrz/jing/libliui/docs/MATERIAL.md)、
-  [APP-LAYERING.md](/home/wrz/jing/libliui/docs/APP-LAYERING.md)、
+  [ARCHITECTURE.md](https://github.com/wrz1911/libliui/blob/main/docs/ARCHITECTURE.md)、
   [UNIXD.md](/home/wrz/jing/libliui/docs/UNIXD.md)
 - libghostty-vt 头文件（本机）：`/usr/include/ghostty/vt/terminal.h`
 - KWin 移除旧 blur 协议的提交：

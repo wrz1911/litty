@@ -51,7 +51,7 @@ Agent 通过 LAP 直接写 PTY（`terminal.run` / `terminal.write`），不假�
 
 ### 🪶 零配置，也有手感
 
-多标签页、Agent 独立标签、鼠标拖选 / 双击选词 / 三击选行、Ctrl+Shift+C/V、10 MiB 预算的滚轮回滚、IME（text-input-v3）、Kitty 键盘协议、鼠标与焦点上报、四种光标、盒线过程绘制……默认就可用。
+Firefox 风格多标签栏（悬停浮现的动画 `+`、标签内右侧 `×` 关闭、放不下时左右两端的 `<` / `>` 平滑滚动）、右键上下文菜单与中键 PRIMARY 粘贴（无全局菜单栏，底部隔开的「设置」入口打开轻盈自绘设置面板）、鼠标拖选 / 双击选词 / 三击选行、Ctrl+Shift+C/V、10 MiB 预算滚轮回滚、IME（text-input-v3）、Kitty 键盘协议、鼠标与焦点上报、四种光标、盒线过程绘制……默认打开就是零配置完成态。
 
 目前唯一主动写入磁盘的东西，是那次你调整过的窗口尺寸。
 
@@ -137,6 +137,29 @@ qdbus6 org.kde.KWin /KWin reconfigure
 
 </details>
 
+<details>
+<summary><b>多标签、右键菜单与设置面板（快捷键与操作）</b></summary>
+
+**标签栏（Firefox 风格）**
+- 最右侧 `+`：鼠标划到槽位上才会以淡入+缩放动画浮现，移走平滑淡出；点击新建标签。
+- 每个标签最右侧有 `×` 关闭按钮（也可鼠标中键点标签直接关闭）。
+- 标签多到放不下时，自动在标签区最左和最右出现 `<` / `>` 滚动按钮（鼠标在标签栏上滚轮也能横向滚动）；标签严格裁剪在控制按钮左侧，绝不遮挡最小化/最大化/关闭。
+- 快捷键：`Ctrl+Shift+T` 新建、`Ctrl+Shift+W` 关闭、`Ctrl+Tab` / `Ctrl+Shift+Tab`（或 `Ctrl+PageDown` / `Ctrl+PageUp`）前后切换、`Alt+1..8` 跳到第 N 个、`Alt+9` 跳到最后一个。
+
+**右键菜单与中键粘贴（无全局菜单栏）**
+- 终端区右键：复制、粘贴、全选、新建标签页、关闭当前标签页，最底部单独隔开的「设置」；在 vim/htop 等捕获鼠标的 TUI 程序里按 `Shift+右键` 呼出本地菜单。
+- 标签上右键：新建标签页、关闭此标签页、关闭其它标签页，以及底部的「设置」（菜单从标签下方弹出）。
+- 菜单支持鼠标悬停高亮、`↑`/`↓` + `Enter` 键盘选择、`Esc` 或点击外部关闭。
+- 终端区鼠标中键：直接粘贴 PRIMARY 选择区文本。
+
+**设置面板（由 libliui「巽为风」JSON Scene 引擎解析与布局）**
+
+<p align="center"><img src="docs/assets/litty-settings.png" alt="litty 设置面板（由巽为风引擎求解绘制，品牌蓝胶囊分段、圆角开关与字号步进）" width="78%"></p>
+
+支持主题（深色 / 浅色 / 跟随系统）、窗口背景模糊、光标闪烁、终端字号（11–22pt），全部实时生效并自动写入 `$XDG_CONFIG_HOME/litty/settings.conf`（默认 `~/.config/litty/settings.conf`）；点击面板外、`Esc` 或右上角 `×` 关闭。
+
+</details>
+
 ## 文档
 
 - [设计理念](docs/DESIGN.md) — 为什么是这样一个终端
@@ -148,7 +171,9 @@ qdbus6 org.kde.KWin /KWin reconfigure
 
 平台基线：Wayland only + Vulkan only；本机验证目标为 Arch Linux / KDE Plasma。
 
-> 还没做：设置 / 配置界面（浅色主题、跟随系统开关留待后期）、DSH/Node LAP 客户端。
+> 设置入口已内置在右键菜单最底部（单独隔开一项「设置」），也可按 `Ctrl+,` 打开：支持深色 / 浅色 / 跟随系统主题、窗口背景模糊、光标闪烁与终端字号实时调节，改动自动保存。
+>
+> **后续长期目标（尚未实现）**：多行粘贴安全确认；标签栏 / 菜单 / 设置控件的 World 语义按钮节点投影（目前 Agent 可通过 `terminal.session.open`、`input.inject` 或快捷键驱动）；终端回滚内容搜索（`Ctrl+Shift+F`）；更多配置项（默认 shell 路径、回滚字节预算、字体族与连字、合成斜体策略）；分屏（Split Panes）与 DSH/Node 深度 LAP 客户端适配。
 
 <div align="center"><sub>MIT · Wayland + Vulkan · made with care.</sub></div>
 

@@ -58,9 +58,7 @@
   socket fd 挂到应用 `watch_fd`（sd_event）即时驱动 `host_tick`（回调只 `post` 合并，
   不内联重入 `server_poll`），订阅推送 `observe.event` 零轮询到达；fd 驱动与 64ms/16ms
   状态/AT-SPI 定时器并存。
-- 多标签页：顶栏 tab 区显示每个终端标签（标题跟随 shell，活动标签高亮）；Ctrl+Shift+T
-  新建标签（独立 shell/PTY）、Ctrl+Shift+W 关闭、Ctrl+Tab / Ctrl+PageDown 下一个、
-  Ctrl+Shift+Tab / Ctrl+PageUp 上一个；点击 tab 切换；标签的 shell 退出自动关闭该标签，
+- 多标签页：Firefox 风格标签栏（悬停动画浮现 `+`、标签右侧 `×` 关闭、中键关闭标签、溢出时左右 `<`/`>` 按钮平滑滚动并严格裁剪避让 CSD 按钮）；Ctrl+Shift+T 新建、Ctrl+Shift+W 关闭、Ctrl+Tab / Ctrl+PageDown 下一个、Ctrl+Shift+Tab / Ctrl+PageUp 上一个、Alt+1..9 切换、点击 tab 切换；新增 `litty.ui_chrome`（私有 `VirtualKWinSandbox` 内 LAP 注入 + GPU 帧像素验证 `+` 多帧淡入淡出曲线、`×` 关闭、`<`/`>` 滚动往返像素一致与 CSD 像素不变、右键「全选→复制→粘贴」真实剪贴板闭环、右键底部「设置」打开设置面板并持久化深/浅色主题与字号/开关）与 `litty.settings`（设置解析/校验/原子保存单测）。标签的 shell 退出自动关闭该标签，
   最后一个标签退出即退出应用；LAP `terminal.session.open` 可由 Agent 创建独立 PTY
   标签（可选 title/activate，返回 `litty.terminal.N` 节点 id），World 同时投影所有
   标签的 terminal 节点。

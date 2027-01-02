@@ -33,7 +33,7 @@ set(LITTY_LIBLIUI_BUILD_DIR
 find_package(libliui CONFIG QUIET)
 set(LITTY_LIBLIUI_RPATH "")
 if(libliui_FOUND)
-    set(LITTY_LIBLIUI_TARGETS libliui::core libliui::unix libliui::agency
+    set(LITTY_LIBLIUI_TARGETS libliui::core libliui::ui libliui::unix libliui::agency
         libliui::agency_host libliui::image)
     message(STATUS "litty: using installed libliui")
 else()
@@ -60,7 +60,7 @@ else()
             "libliui_agency_host libliui_image, or pass "
             "-DLITTY_LIBLIUI_BUILD_DIR=... to an IMAGE=ON build tree.")
     endif()
-    foreach(component IN ITEMS core unix agency agency_host image)
+    foreach(component IN ITEMS core ui unix agency agency_host image)
         add_library(libliui::${component} SHARED IMPORTED)
         set_target_properties(libliui::${component} PROPERTIES
             IMPORTED_LOCATION
@@ -68,7 +68,7 @@ else()
             INTERFACE_INCLUDE_DIRECTORIES
                 "${LITTY_LIBLIUI_SOURCE_DIR}/include")
     endforeach()
-    set(LITTY_LIBLIUI_TARGETS libliui::core libliui::unix libliui::agency
+    set(LITTY_LIBLIUI_TARGETS libliui::core libliui::ui libliui::unix libliui::agency
         libliui::agency_host libliui::image)
     set(LITTY_LIBLIUI_RPATH "${LITTY_LIBLIUI_BUILD_DIR}")
     message(STATUS "litty: using libliui build tree ${LITTY_LIBLIUI_BUILD_DIR}")
@@ -78,6 +78,8 @@ add_library(litty_core STATIC
     src/app.cpp
     src/keys.cpp
     src/lap.cpp
+    src/overlay_xun.cpp
+    src/settings.cpp
     src/terminal.cpp
     src/theme.cpp
     src/window_config.cpp)
@@ -121,6 +123,21 @@ if(BUILD_TESTING)
         set_target_properties(litty_window_config_test
             PROPERTIES BUILD_RPATH "${LITTY_LIBLIUI_RPATH}")
     endif()
+    add_executable(litty_settings_test tests/settings_test.cpp)
+    target_link_libraries(litty_settings_test PRIVATE litty_core)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME litty.ui_chrome
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ui_chrome.py
+                $<TARGET_FILE:litty>)
+        set_tests_properties(litty.ui_chrome PROPERTIES
+            TIMEOUT 120
+            SKIP_REGULAR_EXPRESSION "SKIP:")
+    endif()
+    add_test(NAME litty.settings COMMAND litty_settings_test)
+    set_tests_properties(litty.settings PROPERTIES TIMEOUT 30)
+
     add_test(NAME litty.window_config COMMAND litty_window_config_test)
     set_tests_properties(litty.window_config PROPERTIES TIMEOUT 30)
 endif()

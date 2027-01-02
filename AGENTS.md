@@ -5,7 +5,7 @@
 ## 1. 定位与依赖
 
 - 仓库：GitHub `wrz1911/litty`（`main` 为唯一主仓；Gitee `wrz1911/litty` 为自动同步的纯代码镜像，不合并 Gitee PR）。本地只配 GitHub `origin`。
-- 技术栈：Arch Linux、Wayland only、Vulkan、C++26、Clang ≥ 23、libghostty-vt、libliui（LAP `libliui-agency/0.3`，链 `libliui::core`/`unix`/`agency`/`agency_host`/`image`）、xkbcommon、nlohmann-json。
+- 技术栈：Arch Linux、Wayland only、Vulkan、C++26、Clang ≥ 23、libghostty-vt、libliui（LAP `libliui-agency/0.3`，链 `libliui::core`/`ui`/`unix`/`agency`/`agency_host`/`image`）、xkbcommon、nlohmann-json。
 - 只使用 libliui **公开 API 与公开共享库**（不复制、不编译 libliui 私有源码）。
 
 ## 2. 源码滚动发布与打包/部署流程（用户约定）
@@ -23,3 +23,11 @@
 - 桌面安全：**绝不操作用户桌面 KWin 或 `wayland-1` 测试窗口**；GUI 测试用私有虚拟 KWin（`kwin_wayland --virtual`）或 `../libliui/tests/testkit` 的 `VirtualKWinSandbox`。增量测试优先，不默认跑全量无关测试。
 - 进程清理只用精确 PID 或 `pgrep -x litty` 精确名，**严禁 `pkill -f` / `pgrep -f`**；删临时目录只删精确路径。
 - Git：简体中文 commit message 写 `/tmp/<name>_msg.txt` 后 `git commit -F`；**只 `git add <明确文件>`，严禁 `git add .`**；push 前 `git fetch origin main`，落后先 `rebase`，**严禁 `--force`**；不提交 `build/`、`pkg/`、`src/` 打包缓存或 `*.pkg.tar.zst`。
+
+## 4. UI 浮层（巽为风）与测试踩坑经验（新增）
+
+- **模块结构**：菜单与设置浮层在 `src/overlay_xun.hpp/.cpp`（用公库 header-only 巽为风引擎：构造 JSON Scene → `libliui::xun::json::scene_from_json` 严格解析 → `Engine::solve` 求解 → `Engine::hit_test` 命中 → `libliui::xun::draw_plan` 绘制；Switch 等自定义控件用 `Kind::custom` + `LeafDrawFn` 自绘）。设置持久化在 `src/settings.hpp/.cpp`（`~/.config/litty/settings.conf` 原子写）。litty 现在链接 `libliui::ui`（`Theme` 等公开接口）。**不加全局菜单栏**，设置入口只在右键菜单最底部隔开的「设置」与 `Ctrl+,`。
+- **巽为风绘制坐标坑（实测）**：`draw_plan` 内背景矩形吃 `canvas_translate`，但文字 `draw_text_runs` 按传入的 `node.content.x/y` 当屏幕绝对坐标绘制、不吃 canvas translate。因此 `OverlayXun::draw` **禁止用 `canvas_translate` 平移面板**，必须复制 `plan` 并递归给每个节点的 `box` 和 `content` 加上面板屏幕原点 `(ox, oy)` 后直接 `draw_plan`。
+- **场景 JSON schema**：`scene_from_json` 顶层必须是 `{"revision":N,"root":{...Node...}}`；`Kind::custom` 不能有 `children` 且必须给固定尺寸；`hit_test` 返回的 `HitResult.chain` 是**最深子节点在前**（`[label, row, root]`），遍历 `chain` 按 `"item:"`/`"theme:"`/`"sw:"`/`"fs:"`/`"st:"` 前缀取业务行 id。
+- **自动化测试抓帧坑（实测）**：litty `render.snapshot` 立即返回最近一次已完成的 `capture_next` 缓存（`frame_generation` 是完成计数），连续密集调用会把大量 capture 排入 FIFO 队列导致读到 2 秒前的旧像素，甚至并发回调乱序覆盖 `impl.frame`。测试静态画面必须先安静等待排空，再按「连续两次新 capture 像素完全一致」的稳定帧判据取帧；`input.inject` 顶层方法的参数格式为 `{"event": {...}}`。
+- 定点测试：`ctest --test-dir build -R '^litty\.' --output-on-failure`（`litty.ui_chrome` 为私有 `VirtualKWinSandbox` 端到端验收，依赖相邻 `../libliui/tests/testkit`，缺失时自动 `SKIP:`）。
