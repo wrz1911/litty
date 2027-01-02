@@ -24,6 +24,7 @@
 #include <libliui/core/canvas.hpp>
 #include <libliui/core/font.h>
 #include <libliui/core/input.hpp>
+#include <libliui/core/layer.hpp>
 #include <libliui/core/text_layout.hpp>
 #include <libliui/core/window.hpp>
 #include <libliui/unix/process.hpp>
@@ -133,6 +134,10 @@ private:
     void on_text_input(const TextInputEvent &event);
     void on_blink_timer();
     void draw_chrome(Canvas &canvas);
+    void draw_chrome_backgrounds(Canvas &canvas);
+    void render_cell_backgrounds(Canvas &canvas, const Snapshot &snap);
+    void draw_window_background(Canvas &canvas, const Snapshot &snap,
+                                float background_alpha);
     [[nodiscard]] float window_corner_radius() const;
     [[nodiscard]] bool bottom_bar_visible() const;
     void start_fast_lap_timer();
@@ -317,6 +322,7 @@ private:
     float switch_primary_anim_ = 1.0f;
     float switch_paste_anim_ = 1.0f;
     std::optional<EventSource> color_scheme_watch_;
+    std::unique_ptr<libliui::core::Layer> bg_layer_;
 
     // Compact find bar & multi-line paste confirmation state.
     bool search_bar_open_ = false;
@@ -380,19 +386,12 @@ void LittyApp::on_frame(Canvas &canvas) {
             applied_blur_radius_ = blur_radius;
         }
     }
-    // Background opacity is an explicit user setting (30..100%). Blur is an
-    // optional compositor filter layered on top when enabled and translucent.
+    // Background opacity is applied once to a pre-composed opaque background
+    // layer so every background pixel (tab bar, corners, tab pills, scrollback)
+    // has the exact requested alpha without layer-over-layer alpha build-up.
     const float background_alpha =
         std::clamp(settings_.background_opacity, min_bg_opacity, max_bg_opacity) /
         100.0f;
-    const bool translucent = background_alpha < 0.999f;
-    if (!canvas.fill_rect(
-            Rect{0.0f, 0.0f, size->width, size->height},
-            to_color(theme_.background, background_alpha),
-            translucent ? window_corner_radius() : 0.0f)) {
-        fail("could not fill the window background");
-        return;
-    }
 
     TextStyle base{};
     base.size = theme_.font_size;
@@ -468,6 +467,7 @@ void LittyApp::on_frame(Canvas &canvas) {
     auto &cursor_blinking_ = session.cursor_blinking;
     auto &blink_phase_ = session.blink_phase;
     const Snapshot snap = terminal_->snapshot();
+    draw_window_background(canvas, snap, background_alpha);
     cursor_blinking_ = snap.cursor.blinking;
     if (!cursor_blinking_) {
         blink_phase_ = true;
@@ -2773,34 +2773,8 @@ void LittyApp::render(Canvas &canvas, Session &session, const Snapshot &snap) {
     }
     auto &blink_phase_ = session.blink_phase;
     auto &preedit_ = session.preedit;
-    // Cell backgrounds first.
-    // Adjacent cells share one physical-pixel grid. Drawing each cell's
-    // background at an anti-aliased fractional edge (for example a 9 px cell
-    // at 1.5x = 13.5 px) double-blends the shared column/row and leaves a
-    // visible hairline in solid colour bars such as powerline prompts. Snap
-    // each background rect to physical pixels so neighbouring cells abut
-    // exactly without seams.
-    const float physical_scale = scale_ > 0.0f ? scale_ : 1.0f;
-    const auto snap_physical = [physical_scale](float logical) {
-        return std::round(logical * physical_scale) / physical_scale;
-    };
-    for (std::uint32_t row = 0; row < snap.rows; ++row) {
-        for (const Cell &cell : snap.lines[row]) {
-            if (cell.style.bg == snap.background) {
-                continue;
-            }
-            const float x0 = snap_physical(
-                origin_x_ + cell.column * cell_width_);
-            const float x1 = snap_physical(
-                origin_x_ + (cell.column + cell.span) * cell_width_);
-            const float y0 = snap_physical(
-                origin_y_ + row * cell_height_);
-            const float y1 = snap_physical(
-                origin_y_ + (row + 1) * cell_height_);
-            (void)canvas.fill_rect(
-                Rect{x0, y0, x1 - x0, y1 - y0}, to_color(cell.style.bg));
-        }
-    }
+    // Default and explicit cell backgrounds are painted in the background
+    // layer (see render_cell_backgrounds) so they share the exact window alpha.
 
     // Selection highlight sits over cell backgrounds and under the cursor and
     // text. Row ranges are inclusive cell columns.
@@ -2963,8 +2937,9 @@ void LittyApp::render(Canvas &canvas, Session &session, const Snapshot &snap) {
 }
 
 float LittyApp::window_corner_radius() const {
-    const bool translucent = settings_.background_opacity < max_bg_opacity;
-    if (!translucent || maximized_ || fullscreen_ || tiled_) {
+    // Corner geometry is a fixed window decoration: never mutated by dragging
+    // the opacity slider or toggling blur, so all four corners stay rock solid.
+    if (maximized_ || fullscreen_ || tiled_) {
         return 0.0f;
     }
     return theme_.corner_radius;
@@ -3011,27 +2986,121 @@ void LittyApp::fast_lap_stop_task(void *userdata) {
     self->fast_lap_timer_.reset();
 }
 
+void LittyApp::render_cell_backgrounds(Canvas &canvas, const Snapshot &snap) {
+    // Adjacent cells share one physical-pixel grid. Snap each background rect
+    // to physical pixels so neighbouring cells abut without hairline seams.
+    const float physical_scale = scale_ > 0.0f ? scale_ : 1.0f;
+    const auto snap_physical = [physical_scale](float logical) {
+        return std::round(logical * physical_scale) / physical_scale;
+    };
+    for (std::uint32_t row = 0; row < snap.rows; ++row) {
+        for (const Cell &cell : snap.lines[row]) {
+            if (cell.style.bg == snap.background) {
+                continue;
+            }
+            const float x0 = snap_physical(
+                origin_x_ + cell.column * cell_width_);
+            const float x1 = snap_physical(
+                origin_x_ + (cell.column + cell.span) * cell_width_);
+            const float y0 = snap_physical(
+                origin_y_ + row * cell_height_);
+            const float y1 = snap_physical(
+                origin_y_ + (row + 1) * cell_height_);
+            (void)canvas.fill_rect(
+                Rect{x0, y0, x1 - x0, y1 - y0},
+                to_color(cell.style.bg, 1.0f));
+        }
+    }
+}
+
+void LittyApp::draw_chrome_backgrounds(Canvas &canvas) {
+    // Painted inside the opaque background layer: all base fills use alpha=1,
+    // then end_layer applies the window opacity once across the whole layer.
+    const float top_height = theme_.top_bar_height;
+    const float bottom_height = theme_.bottom_bar_height;
+    const float radius = window_corner_radius();
+    const Color bar = to_color(theme_.bar_background, 1.0f);
+    (void)canvas.fill_rect_radii(
+        Rect{0.0f, 0.0f, window_width_, top_height}, bar,
+        std::array<float, 4>{radius, radius, 0.0f, 0.0f});
+    if (bottom_bar_visible()) {
+        const float bottom_y = window_height_ - bottom_height;
+        (void)canvas.fill_rect_radii(
+            Rect{0.0f, bottom_y, window_width_, bottom_height}, bar,
+            std::array<float, 4>{0.0f, 0.0f, radius, radius});
+    }
+
+    const TabStripMetrics tm = tab_strip_metrics();
+    const float tab_top = 5.0f;
+    const float tab_height = top_height - tab_top;
+    (void)canvas.push_clip(Rect{tm.clip_x, 0.0f,
+                                std::max(0.0f, tm.clip_right - tm.clip_x),
+                                top_height});
+    for (const TabItemRect &tab : tab_item_rects()) {
+        if (!tab.visible || tab.index >= sessions_.size()) {
+            continue;
+        }
+        const bool is_active = tab.index == active_;
+        const bool tab_hovered = pointer_in_window_ && !context_menu_open_ &&
+            pointer_y_ >= tab_top && pointer_y_ < top_height &&
+            pointer_x_ >= std::max(tab.x, tm.clip_x) &&
+            pointer_x_ < std::min(tab.x + tab.width, tm.clip_right);
+        Color bg;
+        if (active_light_theme_) {
+            bg = is_active ? to_color(theme_.background, 1.0f)
+                           : to_color(theme_.bar_background, tab_hovered ? 0.75f : 0.55f);
+        } else {
+            bg = is_active ? to_color(Rgb{36, 43, 54}, 1.0f)
+                           : to_color(theme_.background, tab_hovered ? 0.72f : 0.42f);
+        }
+        (void)canvas.fill_rect_radii(
+            Rect{tab.x, tab_top, tab.width, tab_height - 2.0f},
+            bg, std::array<float, 4>{9.0f, 9.0f, 0.0f, 0.0f});
+    }
+    (void)canvas.pop_clip();
+}
+
+void LittyApp::draw_window_background(Canvas &canvas, const Snapshot &snap,
+                                      float background_alpha) {
+    if (!bg_layer_) {
+        if (auto created = libliui::core::Layer::create(canvas)) {
+            (void)(*created).set_color_space(libliui::core::ColorSpace::srgb);
+            (void)(*created).set_blend(libliui::core::LayerBlend::normal);
+            bg_layer_ = std::make_unique<libliui::core::Layer>(
+                std::move(*created));
+        }
+    }
+    bool composited = false;
+    if (bg_layer_) {
+        (void)(*bg_layer_).set_alpha(background_alpha);
+        if (libliui::core::begin_layer(canvas, *bg_layer_)) {
+            const float radius = window_corner_radius();
+            (void)canvas.fill_rect(
+                Rect{0.0f, 0.0f, window_width_, window_height_},
+                to_color(theme_.background, 1.0f), radius);
+            render_cell_backgrounds(canvas, snap);
+            draw_chrome_backgrounds(canvas);
+            composited = libliui::core::end_layer(canvas).has_value();
+        }
+    }
+    if (!composited) {
+        // Safe fallback if an offscreen layer is unavailable: one single
+        // background fill at exact alpha (still no double-blending).
+        (void)canvas.fill_rect(
+            Rect{0.0f, 0.0f, window_width_, window_height_},
+            to_color(theme_.background, background_alpha),
+            window_corner_radius());
+    }
+}
+
 void LittyApp::draw_chrome(Canvas &canvas) {
     if (window_width_ <= 0.0f || window_height_ <= 0.0f) {
         return;
     }
     const float top_height = theme_.top_bar_height;
     const float bottom_height = theme_.bottom_bar_height;
-    const float radius = window_corner_radius();
-    const Color bar = to_color(
-        theme_.bar_background,
-        std::clamp(settings_.background_opacity, min_bg_opacity, max_bg_opacity) /
-            100.0f);
-    (void)canvas.fill_rect_radii(
-        Rect{0.0f, 0.0f, window_width_, top_height}, bar,
-        std::array<float, 4>{radius, radius, 0.0f, 0.0f});
     const bool show_bar = bottom_bar_visible();
     const float bottom_y = window_height_ - bottom_height;
-    if (show_bar) {
-        (void)canvas.fill_rect_radii(
-            Rect{0.0f, bottom_y, window_width_, bottom_height}, bar,
-            std::array<float, 4>{0.0f, 0.0f, radius, radius});
-    }
 
     const Color glyph = to_color(theme_.foreground, 0.88f);
     const float control = theme_.control_width;
@@ -3116,17 +3185,6 @@ void LittyApp::draw_chrome(Canvas &canvas) {
             pointer_x_ >= std::max(tab.x, tm.clip_x) &&
             pointer_x_ < std::min(tab.x + tab.width, tm.clip_right);
 
-        Color bg;
-        if (active_light_theme_) {
-            bg = is_active ? to_color(theme_.background, 1.0f)
-                           : to_color(theme_.bar_background, tab_hovered ? 0.75f : 0.55f);
-        } else {
-            bg = is_active ? to_color(Rgb{36, 43, 54}, 1.0f)
-                           : to_color(theme_.background, tab_hovered ? 0.72f : 0.42f);
-        }
-        (void)canvas.fill_rect_radii(
-            Rect{tab.x, tab_top, tab.width, tab_height - 2.0f},
-            bg, std::array<float, 4>{9.0f, 9.0f, 0.0f, 0.0f});
         if (is_active) {
             (void)canvas.fill_rect(
                 Rect{tab.x + 10.0f, top_height - 3.0f, std::max(0.0f, tab.width - 20.0f), 2.0f},

@@ -264,3 +264,18 @@ python3 ../libliui/scripts/lap capture --socket /path.sock --output /tmp/litty.p
   - 滑条点最左端 → 配置 `30`、像素 alpha `< 90`（实测约 `76`）；点最右端 → 配置 `100`、alpha `255`；在 100% 继续点 `op:inc` 保持 `100` 不变；
   - `settings_test.cpp` 覆盖 `background_opacity` 默认 88、合法值 45/65 往返、越界 20/101 与非数字回退 88。
 - 4/4 CTest 全部通过（`litty.terminal`、`litty.ui_chrome`、`litty.settings`、`litty.window_config`）。
+
+## 透明渲染架构修正：背景层统一合成与固定圆角装饰（2027-01-02 晚间）
+
+用户反馈拖动不透明度滑条时影响 4 个角装饰、且透明不够彻底。像素 alpha 剖面定位到两个真实根因：
+1. `window_corner_radius()` 原先依赖 `background_opacity < 100`（更早版本依赖 `background_blur_active()`），导致滑条跨过 100%（或关模糊）时圆角半径在 `0` 与 `12` 之间突变，`set_background_blur_radius` 与 KWin 外轮廓随之跳变；
+2. `on_frame` 先画一层 alpha=`a` 的全窗口底色，`draw_chrome` 又在其上叠一层 alpha=`a` 的顶/底栏 `bar` 底色，src-over 使顶栏实际 alpha 变为 `2a - a²`（50% 时实测 alpha `191` = 75%）；激活标签胶囊画 alpha=`1.0`，实测 `(12,12)` alpha `255`（完全不透明色块盖住透明背景）。
+
+修复：
+- `window_corner_radius()` 只取决于 `maximized_` / `fullscreen_` / `tiled_`（浮动恒 `theme_.corner_radius`），圆角造型与模糊区域半径固定不变；
+- 新增持久离屏 `libliui::core::Layer`（`bg_layer_`，`ColorSpace::srgb`、`LayerBlend::normal`，惰性创建并跨帧复用，`begin_layer`/`end_layer` 严格配对，失败时回退单次主画布底色绘制）：窗口圆角底、非默认 cell 底色（抽出为 `render_cell_backgrounds`）、顶/底栏底与标签胶囊底（抽出为 `draw_chrome_backgrounds`）统一在 Layer 内按原不透明视觉层次绘制，`set_alpha(a)` 后一次性合成到主画布；文字、光标、图标与浮层在主画布直接绘制保持高 alpha 清晰。
+
+像素实测结果（设置面板关闭、指针移出窗口后抓 BGRA 帧）：
+- **50% 不透明度**：顶栏裸区 `(700,19)`、活动标签胶囊内 `(100,14)`、非激活标签 `(300,14)`、正文 `(200,480)`、左上 `(12,8)`、右上 `(952,14)`、左下 `(8,592)`、右下 `(952,592)` alpha **全部精确为 `128`**；圆角外 `(0,0)`/`(1,1)`/`(3,2)` alpha **全部为 `0`**。
+- **100% 不透明度**：所有内部区域 alpha 为 `255`，圆角外 alpha **依然为 `0`**（圆角造型不变）。
+- `test_ui_chrome.py` 新增回归断言锁定上述「顶栏/胶囊/正文/四角同 alpha」与「50% 和 100% 下圆角外均为 0」，全量 4/4 CTest 通过。
