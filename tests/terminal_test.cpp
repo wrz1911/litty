@@ -674,6 +674,24 @@ void test_scrollback_budget() {
     // The library default (10,000 bytes) retains only ~550 rows; the 10 MiB
     // budget keeps the whole 3000-line history.
     CHECK(status.scrollback_rows >= 2900);
+    // Runtime budget shrink: 64 KiB holds far fewer lines than 10 MiB.
+    terminal.set_scrollback_bytes(64u * 1024u);
+    for (int i = 3000; i < 3600; ++i) {
+        terminal.write("\r\nfresh row ");
+        terminal.write(std::to_string(i));
+    }
+    const litty::TerminalStatus shrunk = terminal.status();
+    CHECK(shrunk.scrollback_rows < 2000);
+    // Latest content remains intact after budget shrink.
+    bool found_latest = false;
+    for (const auto &line : terminal.snapshot().lines) {
+        std::string joined;
+        for (const auto &cell : line) joined += cell.text;
+        if (joined.find("fresh row 3599") != std::string::npos) {
+            found_latest = true;
+        }
+    }
+    CHECK(found_latest);
 }
 
 void test_theme_switching() {

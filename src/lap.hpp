@@ -72,6 +72,21 @@ struct LapSessionView {
 
 // Host operations the LAP layer calls. All functions run on the application
 // thread from the host tick.
+struct LapTabInfo {
+    std::string node;
+    std::string label;
+    std::string title;
+    bool active = false;
+};
+
+struct LapControlBox {
+    std::string id;
+    float x = 0.0f;
+    float y = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+};
+
 struct LapOps {
     // Node-addressed host operations. `node` is the World terminal node id
     // ("litty.terminal" for the user's tab, "litty.terminal.N" for Agent tabs).
@@ -87,6 +102,16 @@ struct LapOps {
     std::function<std::optional<std::string>(std::string_view title,
                                              bool activate)>
         open_session;
+    // Close the tab with the given World node id. Returns remaining tab count
+    // (>=0) on success, or a negative value when the node does not exist.
+    std::function<int(std::string_view node)> close_session;
+    // Activate the tab with the given World node id (true on success).
+    std::function<bool(std::string_view node)> activate_session;
+    std::function<std::vector<LapTabInfo>()> list_tabs;
+    // Open chrome overlay ("settings", "menu", "paste_confirm" or "") and the
+    // window-logical boxes of its clickable controls (empty when closed).
+    std::function<std::string()> overlay_kind;
+    std::function<std::vector<LapControlBox>()> overlay_controls;
     // Runtime authorization: a client is waiting for the user's decision.
     std::function<void(const PendingAuthorization &)> authorization_requested;
     std::function<void(std::uint64_t request_id, bool allowed)>
@@ -112,6 +137,7 @@ public:
         libliui::core::Window &window, libliui::core::Application &application,
         LapOps ops, bool auto_allow = false);
     [[nodiscard]] bool active() const noexcept;
+    void set_active_node(std::string_view node_id);
     [[nodiscard]] bool atspi_available() const noexcept;
 
     // Advance the World, poll the LAP server, and sync AT-SPI. Call on the

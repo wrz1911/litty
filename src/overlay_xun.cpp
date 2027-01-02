@@ -1,4 +1,5 @@
 #include "overlay_xun.hpp"
+#include "settings.hpp"
 
 #include <cstdio>
 
@@ -104,7 +105,7 @@ json make_switch_row(const std::string &row_id, const std::string &label,
     return json{{"id", row_id},
                 {"kind", "row"},
                 {"layout", {{"width", size_fill()},
-                            {"height", size_fixed(32.0f)},
+                            {"height", size_fixed(30.0f)},
                             {"align_y", "center"}}},
                 {"children", json::array({std::move(lbl), std::move(sw)})}};
 }
@@ -346,7 +347,49 @@ bool OverlayXun::solve_settings(const OverlayInputs &in, float max_w,
                                  {"align_y", "center"}}},
                      {"children", json::array({font_lbl, fs_row})}};
 
-    json footer = make_text("st_footer", "更改自动保存 · 点击外部或 Esc 关闭",
+    json primary_sw = make_switch_row(
+        "row:primary", "选中自动复制 (PRIMARY)", "sw:auto_primary");
+    json paste_sw = make_switch_row(
+        "row:paste_confirm", "多行粘贴确认", "sw:paste_confirm");
+
+    json sh_lbl = make_text("lbl_shell", "新标签 Shell", "body", "text", true);
+    json sh_btn = {
+        {"id", "sh:cycle"},
+        {"kind", "row"},
+        {"layout", {{"width", size_fixed(124.0f)}, {"height", size_fixed(28.0f)},
+                    {"align_x", "center"}, {"align_y", "center"}}},
+        {"style", {{"radius", 7.0}, {"fill", "surface"}}},
+        {"state", in.hover_id == "sh:cycle" ? "hover" : "none"},
+        {"state_style", {{"hover", {{"custom_fill", "menu_hover"}}}}},
+        {"children", json::array({make_text("lbl:sh_cycle", in.shell_label, "body", "text")})}};
+    sh_btn["children"][0]["layout"]["width"] = size_fill();
+    sh_btn["children"][0]["style"]["text_align"] = "center";
+    json shell_row = {{"id", "row:shell"},
+                      {"kind", "row"},
+                      {"layout", {{"width", size_fill()}, {"height", size_fixed(34.0f)},
+                                  {"align_y", "center"}}},
+                      {"children", json::array({sh_lbl, sh_btn})}};
+
+    json rb_val = make_text("rb:val", std::to_string(in.scrollback_mb) + " MiB", "body", "text");
+    rb_val["layout"]["width"] = size_fixed(72.0f);
+    rb_val["style"]["text_align"] = "center";
+    json rb_stepper = {
+        {"id", "rb_stepper"},
+        {"kind", "row"},
+        {"layout", {{"width", size_hug()}, {"height", size_hug()}, {"gap", 6}, {"align_y", "center"}}},
+        {"children", json::array({
+            make_step_button("rb:dec", "−", in.scrollback_mb > min_scrollback_mb, in.hover_id),
+            rb_val,
+            make_step_button("rb:inc", "+", in.scrollback_mb < max_scrollback_mb, in.hover_id)
+        })}};
+    json rb_row = {{"id", "row:rb"},
+                   {"kind", "row"},
+                   {"layout", {{"width", size_fill()}, {"height", size_fixed(34.0f)},
+                               {"align_y", "center"}}},
+                   {"children", json::array({make_text("lbl_rb", "回滚缓冲", "body", "text", true),
+                                             rb_stepper})}};
+
+    json footer = make_text("st_footer", "自动保存 · Shell 用于新标签 · Esc 关闭",
                             "caption", "text_dim", true);
 
     json root = {{"id", "settings_root"},
@@ -356,17 +399,17 @@ bool OverlayXun::solve_settings(const OverlayInputs &in, float max_w,
                   {{"width", size_fixed(468.0f)},
                    {"height", size_hug()},
                    {"padding",
-                    {{"left", 22}, {"right", 22}, {"top", 18}, {"bottom", 18}}},
-                   {"gap", 14}}},
+                    {{"left", 22}, {"right", 22}, {"top", 16}, {"bottom", 16}}},
+                   {"gap", 10}}},
                  {"style",
                   {{"custom_fill", "menu_glass"},
                    {"border", "line"},
                    {"border_width", 1.0},
                    {"radius", 14.0}}},
-                 {"children", json::array({title_row, theme_row,
+                 {"children", json::array({title_row, theme_row, font_row,
                                           make_switch_row("row:blur", "窗口背景模糊", "sw:blur"),
                                           make_switch_row("row:blink", "光标闪烁", "sw:blink"),
-                                          font_row, footer})}};
+                                          primary_sw, paste_sw, shell_row, rb_row, footer})}};
     auto scene = libliui::xun::json::scene_from_json(
         json{{"revision", 2}, {"root", root}}.dump());
     if (!scene) {
@@ -501,9 +544,18 @@ void OverlayXun::draw(libliui_core_canvas *canvas, float ox, float oy,
                 color, 0.0f);
         }
         if (node.leaf == "litty.switch") {
-            const bool is_blur = node.id == "sw:blur";
-            const bool on = is_blur ? in.blur : in.cursor_blink;
-            const float anim = is_blur ? in.blur_anim : in.blink_anim;
+            bool on = in.cursor_blink;
+            float anim = in.blink_anim;
+            if (node.id == "sw:blur") {
+                on = in.blur;
+                anim = in.blur_anim;
+            } else if (node.id == "sw:auto_primary") {
+                on = in.auto_primary;
+                anim = in.auto_primary_anim;
+            } else if (node.id == "sw:paste_confirm") {
+                on = in.paste_confirm;
+                anim = in.paste_confirm_anim;
+            }
             return draw_switch_leaf(target, node, on, anim);
         }
         return LIBLIUI_RESULT_UNSUPPORTED;
@@ -529,7 +581,7 @@ std::string OverlayXun::hit_id(float sx, float sy, float ox, float oy,
     }
     // hit.chain is deepest-first ([label, row, root]); find the business id.
     static constexpr const char *prefixes[] = {
-        "item:", "theme:", "sw:", "fs:", "st:", "paste:"};
+        "item:", "theme:", "sw:", "fs:", "st:", "paste:", "sh:", "rb:"};
     for (const std::string &id : hit.chain) {
         for (const char *p : prefixes) {
             const std::size_t len = std::char_traits<char>::length(p);
@@ -551,12 +603,12 @@ OverlayXun::control_boxes() const {
     std::function<void(const libliui::xun::SolvedNode &)> visit =
         [&](const libliui::xun::SolvedNode &n) {
             static constexpr const char *prefixes[] = {
-                "item:", "theme:", "sw:", "fs:", "st:", "paste:"};
+                "item:", "theme:", "sw:", "fs:", "st:", "paste:", "sh:", "rb:"};
             for (const char *p : prefixes) {
                 if (n.id.rfind(p, 0) == 0) {
                     // Skip inner label/value subtexts that share fs:val-like ids?
                     // Keep only interactive ids.
-                    if (n.id != "fs:val") {
+                    if (n.id != "fs:val" && n.id != "rb:val") {
                         out.emplace_back(n.id, n.box);
                     }
                     break;

@@ -9,11 +9,13 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <sys/types.h>
+#include <termios.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -24,6 +26,7 @@
 #include <libliui/core/input.hpp>
 #include <libliui/core/text_layout.hpp>
 #include <libliui/core/window.hpp>
+#include <libliui/unix/process.hpp>
 #include <libliui/unix/unix.hpp>
 
 #include <xkbcommon/xkbcommon-keysyms.h>
@@ -150,7 +153,9 @@ private:
     Session *add_session(bool activate, std::string node_id = {},
                          std::string label = {});
     [[nodiscard]] bool start_shell(Session &session, std::uint16_t cols,
-                                   std::uint16_t rows);
+                                   std::uint16_t rows,
+                                   std::string_view cwd = {});
+    [[nodiscard]] std::string session_cwd(const Session *session) const;
     void handle_shell_exit(Session &session);
     void queue_pty_write(Session &session, std::string_view bytes);
     void flush_pty(Session &session);
@@ -307,6 +312,8 @@ private:
     bool active_light_theme_ = false;
     float switch_blur_anim_ = 1.0f;
     float switch_blink_anim_ = 1.0f;
+    float switch_primary_anim_ = 1.0f;
+    float switch_paste_anim_ = 1.0f;
     std::optional<EventSource> color_scheme_watch_;
 
     // Compact find bar & multi-line paste confirmation state.
@@ -937,6 +944,37 @@ void LittyApp::on_pointer(const PointerEvent &event) {
                     apply_settings_now();
                     (void)save_settings(settings_);
                     refresh_overlay_plan();
+                } else if (hid == "sw:auto_primary") {
+                    settings_.auto_primary = !settings_.auto_primary;
+                    (void)save_settings(settings_);
+                    ensure_ui_anim_timer();
+                    refresh_overlay_plan();
+                } else if (hid == "sw:paste_confirm") {
+                    settings_.paste_confirm = !settings_.paste_confirm;
+                    (void)save_settings(settings_);
+                    ensure_ui_anim_timer();
+                    refresh_overlay_plan();
+                } else if (hid == "sh:cycle") {
+                    const auto choices = shell_choices();
+                    std::size_t cur = 0;
+                    for (std::size_t i = 0; i < choices.size(); ++i) {
+                        if (choices[i].second == settings_.shell) {
+                            cur = i;
+                            break;
+                        }
+                    }
+                    settings_.shell = choices[(cur + 1) % choices.size()].second;
+                    (void)save_settings(settings_);
+                    refresh_overlay_plan();
+                } else if (hid == "rb:dec" || hid == "rb:inc") {
+                    settings_.scrollback_mb = std::clamp(
+                        settings_.scrollback_mb +
+                            (hid == "rb:inc" ? scrollback_step_mb
+                                             : -scrollback_step_mb),
+                        min_scrollback_mb, max_scrollback_mb);
+                    apply_settings_now();
+                    (void)save_settings(settings_);
+                    refresh_overlay_plan();
                 } else if (hid == "st:close") {
                     close_settings();
                     return;
@@ -1363,7 +1401,7 @@ void LittyApp::on_paste(const PasteEvent &event) {
     while (!body.empty() && (body.back() == '\n' || body.back() == '\r')) {
         body.remove_suffix(1);
     }
-    if (!body.empty() &&
+    if (settings_.paste_confirm && !body.empty() &&
         (body.find('\n') != std::string_view::npos ||
          body.find('\r') != std::string_view::npos)) {
         paste_confirm_open_ = true;
@@ -1533,12 +1571,56 @@ void LittyApp::handle_shell_exit(Session &session) {
     schedule_session_close(session);
 }
 
+std::string LittyApp::session_cwd(const Session *session) const {
+    if (session == nullptr || !session->pty || session->pty->fd() < 0) {
+        return {};
+    }
+    int32_t pid = ::tcgetpgrp(session->pty->fd());
+    if (pid <= 0) {
+        pid = session->pty->pid();
+    }
+    if (pid <= 0) {
+        return {};
+    }
+    ::libliui::unix::ProcessInfo info{};
+    if (!::libliui::unix::process_read(pid, info) || info.cwd.empty()) {
+        return {};
+    }
+    std::error_code ec;
+    if (!std::filesystem::is_directory(info.cwd, ec) || ec) {
+        return {};
+    }
+    return info.cwd;
+}
+
 bool LittyApp::start_shell(Session &session, std::uint16_t cols,
-                           std::uint16_t rows) {
+                           std::uint16_t rows, std::string_view cwd) {
     PtySessionOptions options{};
     options.rows = rows;
     options.cols = cols;
     options.env = child_environment();
+    if (!settings_.shell.empty() &&
+        ::access(settings_.shell.c_str(), X_OK) == 0) {
+        options.program = settings_.shell;
+    }
+    if (!cwd.empty()) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(std::string(cwd), ec) && !ec) {
+            options.cwd.assign(cwd);
+            const std::string pwd_entry = "PWD=" + std::string(cwd);
+            bool replaced = false;
+            for (auto &entry : options.env) {
+                if (entry.rfind("PWD=", 0) == 0) {
+                    entry = pwd_entry;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                options.env.push_back(pwd_entry);
+            }
+        }
+    }
     auto pty = PtySession::start(options);
     if (!pty) {
         return false;
@@ -1615,6 +1697,9 @@ void LittyApp::activate_session(std::size_t index) {
         if (search_bar_open_ && !search_query_.empty() && current->terminal != nullptr) {
             current->terminal->set_search(search_query_);
         }
+        if (lap_) {
+            lap_->set_active_node(current->node_id);
+        }
     }
     if (window_) {
         (void)window_->request_frame();
@@ -1671,6 +1756,11 @@ void LittyApp::remove_session(Session *session) {
     if (active_ >= sessions_.size()) {
         active_ = sessions_.size() - 1;
     }
+    if (lap_) {
+        if (const Session *cur = active_session()) {
+            lap_->set_active_node(cur->node_id);
+        }
+    }
     if (window_) {
         (void)window_->request_frame();
     }
@@ -1681,6 +1771,7 @@ Session *LittyApp::add_session(bool activate, std::string node_id,
     if (app_ == nullptr || cols_ == 0 || rows_ == 0) {
         return nullptr;
     }
+    const std::string inherit_cwd = session_cwd(active_session());
     auto session = std::make_unique<Session>();
     session->owner = this;
     if (node_id.empty()) {
@@ -1701,8 +1792,10 @@ Session *LittyApp::add_session(bool activate, std::string node_id,
     raw->terminal->set_write_pty(
         [this, raw](std::string_view bytes) { queue_pty_write(*raw, bytes); });
     raw->terminal->resize(cols_, rows_, cell_width_px(), cell_height_px());
+    raw->terminal->set_scrollback_bytes(
+        static_cast<std::size_t>(settings_.scrollback_mb) * 1024u * 1024u);
     sessions_.push_back(std::move(session));
-    if (!start_shell(*raw, cols_, rows_)) {
+    if (!start_shell(*raw, cols_, rows_, inherit_cwd)) {
         if (first) {
             fail("could not start the shell");
         }
@@ -1959,11 +2052,19 @@ void LittyApp::tick_ui_anim() {
     const float blink_t = settings_.cursor_blink ? 1.0f : 0.0f;
     switch_blink_anim_ += (blink_t - switch_blink_anim_) * 0.28f;
     if (std::abs(blink_t - switch_blink_anim_) < 0.01f) switch_blink_anim_ = blink_t;
+    const float primary_t = settings_.auto_primary ? 1.0f : 0.0f;
+    switch_primary_anim_ += (primary_t - switch_primary_anim_) * 0.28f;
+    if (std::abs(primary_t - switch_primary_anim_) < 0.01f) switch_primary_anim_ = primary_t;
+    const float paste_t = settings_.paste_confirm ? 1.0f : 0.0f;
+    switch_paste_anim_ += (paste_t - switch_paste_anim_) * 0.28f;
+    if (std::abs(paste_t - switch_paste_anim_) < 0.01f) switch_paste_anim_ = paste_t;
 
     const bool done = (plus_alpha_ == target_alpha) &&
                       (tab_scroll_current_ == tab_scroll_target_) &&
                       (switch_blur_anim_ == blur_t) &&
-                      (switch_blink_anim_ == blink_t);
+                      (switch_blink_anim_ == blink_t) &&
+                      (switch_primary_anim_ == primary_t) &&
+                      (switch_paste_anim_ == paste_t);
     if (done && !ui_anim_stop_posted_ && app_ != nullptr) {
         ui_anim_stop_posted_ = true;
         (void)app_->post(&LittyApp::ui_anim_stop_task, this);
@@ -1980,10 +2081,14 @@ void LittyApp::ui_anim_stop_task(void *userdata) {
     const bool plus_done = std::abs(self->plus_alpha_ - target_alpha) < 1e-6f;
     const float blur_t = self->settings_.blur ? 1.0f : 0.0f;
     const float blink_t = self->settings_.cursor_blink ? 1.0f : 0.0f;
+    const float primary_t = self->settings_.auto_primary ? 1.0f : 0.0f;
+    const float paste_t = self->settings_.paste_confirm ? 1.0f : 0.0f;
     const bool scroll_done =
         std::abs(self->tab_scroll_target_ - self->tab_scroll_current_) < 1e-6f &&
         std::abs(self->switch_blur_anim_ - blur_t) < 1e-6f &&
-        std::abs(self->switch_blink_anim_ - blink_t) < 1e-6f;
+        std::abs(self->switch_blink_anim_ - blink_t) < 1e-6f &&
+        std::abs(self->switch_primary_anim_ - primary_t) < 1e-6f &&
+        std::abs(self->switch_paste_anim_ - paste_t) < 1e-6f;
     // Never destroy the timer from its own callback; if new motion resumed
     // meanwhile, keep it running.
     if (plus_done && scroll_done) {
@@ -2092,6 +2197,12 @@ OverlayInputs LittyApp::current_overlay_inputs() const {
     in.cursor_blink = settings_.cursor_blink;
     in.blink_anim = switch_blink_anim_;
     in.font_size = settings_.font_size;
+    in.auto_primary = settings_.auto_primary;
+    in.auto_primary_anim = switch_primary_anim_;
+    in.paste_confirm = settings_.paste_confirm;
+    in.paste_confirm_anim = switch_paste_anim_;
+    in.shell_label = shell_choice_label(settings_.shell);
+    in.scrollback_mb = settings_.scrollback_mb;
     return in;
 }
 
@@ -2209,6 +2320,8 @@ void LittyApp::open_settings() {
     menu_hover_id_.clear();
     switch_blur_anim_ = settings_.blur ? 1.0f : 0.0f;
     switch_blink_anim_ = settings_.cursor_blink ? 1.0f : 0.0f;
+    switch_primary_anim_ = settings_.auto_primary ? 1.0f : 0.0f;
+    switch_paste_anim_ = settings_.paste_confirm ? 1.0f : 0.0f;
     refresh_overlay_plan();
     if (window_) {
         (void)window_->request_frame();
@@ -2244,6 +2357,8 @@ void LittyApp::apply_settings_now() {
     for (auto &s : sessions_) {
         if (s->terminal != nullptr) {
             s->terminal->set_theme(theme_);
+            s->terminal->set_scrollback_bytes(
+                static_cast<std::size_t>(settings_.scrollback_mb) * 1024u * 1024u);
             s->blink_phase = true;
         }
     }
@@ -2314,6 +2429,9 @@ void LittyApp::run_search_step(int direction) {
 }
 
 void LittyApp::sync_primary_selection() {
+    if (!settings_.auto_primary) {
+        return;
+    }
     Session *s = active_session();
     if (s == nullptr || s->terminal == nullptr || window_ == nullptr ||
         !s->terminal->has_selection()) {
@@ -3079,6 +3197,8 @@ int LittyApp::run(const Options &options) {
     settings_ = load_settings();
     switch_blur_anim_ = settings_.blur ? 1.0f : 0.0f;
     switch_blink_anim_ = settings_.cursor_blink ? 1.0f : 0.0f;
+    switch_primary_anim_ = settings_.auto_primary ? 1.0f : 0.0f;
+    switch_paste_anim_ = settings_.paste_confirm ? 1.0f : 0.0f;
     (void)xun_overlay_.set_fonts(fonts);
 
     Window::Callbacks callbacks;
@@ -3209,6 +3329,70 @@ int LittyApp::run(const Options &options) {
         }
         ++next_terminal_number_;
         return node_id;
+    };
+    ops.close_session = [this](std::string_view node) -> int {
+        Session *session = find_session(node);
+        if (session == nullptr) {
+            return -1;
+        }
+        schedule_session_close(*session);
+        if (window_) {
+            (void)window_->request_frame();
+        }
+        return static_cast<int>(sessions_.size()) - 1;
+    };
+    ops.activate_session = [this](std::string_view node) -> bool {
+        Session *session = find_session(node);
+        if (session == nullptr) {
+            return false;
+        }
+        for (std::size_t i = 0; i < sessions_.size(); ++i) {
+            if (sessions_[i].get() == session) {
+                activate_session(i);
+                if (lap_) {
+                    lap_->set_active_node(session->node_id);
+                }
+                return true;
+            }
+        }
+        return false;
+    };
+    ops.list_tabs = [this]() -> std::vector<LapTabInfo> {
+        std::vector<LapTabInfo> out;
+        out.reserve(sessions_.size());
+        for (std::size_t i = 0; i < sessions_.size(); ++i) {
+            const Session &s = *sessions_[i];
+            LapTabInfo info;
+            info.node = s.node_id;
+            info.label = !s.label.empty()
+                             ? s.label
+                             : (s.title.empty() ? std::string{"shell"} : s.title);
+            info.title = s.title;
+            info.active = (i == active_);
+            out.push_back(std::move(info));
+        }
+        return out;
+    };
+    ops.overlay_kind = [this]() -> std::string {
+        if (paste_confirm_open_) return "paste_confirm";
+        if (settings_open_) return "settings";
+        if (context_menu_open_) return "menu";
+        return {};
+    };
+    ops.overlay_controls = [this]() -> std::vector<LapControlBox> {
+        std::vector<LapControlBox> out;
+        if (!paste_confirm_open_ && !settings_open_ && !context_menu_open_) {
+            return out;
+        }
+        for (const auto &entry : xun_overlay_.control_boxes()) {
+            out.push_back(LapControlBox{
+                entry.first,
+                entry.second.x + overlay_ox_,
+                entry.second.y + overlay_oy_,
+                entry.second.width,
+                entry.second.height});
+        }
+        return out;
     };
     ops.authorization_requested =
         [this](const PendingAuthorization &authorization) {

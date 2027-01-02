@@ -2,6 +2,8 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace litty {
 
@@ -13,12 +15,29 @@ struct Settings {
     bool blur = true;
     bool cursor_blink = true;
     float font_size = 15.0f;
+    // Sync mouse selection to PRIMARY clipboard automatically.
+    bool auto_primary = true;
+    // Ask before pasting text that contains embedded newlines.
+    bool paste_confirm = true;
+    // Shell executable for NEW tabs (empty = default $SHELL).
+    std::string shell;
+    // Scrollback byte budget in MiB (10..200, applied live to all tabs).
+    int scrollback_mb = 10;
 
     bool operator==(const Settings &) const = default;
 };
 
 inline constexpr float min_font_size = 11.0f;
 inline constexpr float max_font_size = 22.0f;
+inline constexpr int min_scrollback_mb = 10;
+inline constexpr int max_scrollback_mb = 200;
+inline constexpr int scrollback_step_mb = 10;
+
+// Ordered choices for the settings panel: first entry {"自动", ""}, followed by
+// installed bash/fish/zsh executables (deduplicated by canonical path).
+std::vector<std::pair<std::string, std::string>> shell_choices();
+// Human-readable label for a settings.shell value ("自动" when empty).
+std::string shell_choice_label(std::string_view shell_path);
 
 std::string format_settings(const Settings &settings);
 Settings parse_settings(std::string_view text);

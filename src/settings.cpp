@@ -54,6 +54,10 @@ std::string format_settings(const Settings &settings) {
         out += "15";
     }
     out += '\n';
+    out += std::string("auto_primary=") + (settings.auto_primary ? "1\n" : "0\n") +
+           std::string("paste_confirm=") + (settings.paste_confirm ? "1\n" : "0\n") +
+           "shell=" + settings.shell + "\n" +
+           "scrollback_mb=" + std::to_string(settings.scrollback_mb) + "\n";
     return out;
 }
 
@@ -87,7 +91,8 @@ Settings parse_settings(std::string_view text) {
                 mode >= 0 && mode <= 2) {
                 out.theme_mode = mode;
             }
-        } else if (key == "blur" || key == "cursor_blink") {
+        } else if (key == "blur" || key == "cursor_blink" ||
+                   key == "auto_primary" || key == "paste_confirm") {
             bool flag = true;
             if (value == "1" || value == "true") {
                 flag = true;
@@ -98,8 +103,12 @@ Settings parse_settings(std::string_view text) {
             }
             if (key == "blur") {
                 out.blur = flag;
-            } else {
+            } else if (key == "cursor_blink") {
                 out.cursor_blink = flag;
+            } else if (key == "auto_primary") {
+                out.auto_primary = flag;
+            } else {
+                out.paste_confirm = flag;
             }
         } else if (key == "font_size") {
             float fs = 15.0f;
@@ -108,6 +117,26 @@ Settings parse_settings(std::string_view text) {
             if (ec == std::errc{} && end == value.data() + value.size() &&
                 fs >= min_font_size && fs <= max_font_size) {
                 out.font_size = fs;
+            }
+        } else if (key == "shell") {
+            bool ok_shell = value.size() <= 256 &&
+                            (value.empty() || value.front() == '/');
+            for (unsigned char ch : value) {
+                if (ch <= 0x20 || ch == 0x7f) {
+                    ok_shell = false;
+                    break;
+                }
+            }
+            if (ok_shell) {
+                out.shell.assign(value);
+            }
+        } else if (key == "scrollback_mb") {
+            int mb = 0;
+            const auto [end, ec] = std::from_chars(
+                value.data(), value.data() + value.size(), mb);
+            if (ec == std::errc{} && end == value.data() + value.size() &&
+                mb >= min_scrollback_mb && mb <= max_scrollback_mb) {
+                out.scrollback_mb = mb;
             }
         }
     }
@@ -172,4 +201,50 @@ bool save_settings(const Settings &settings) {
     return true;
 }
 
+std::vector<std::pair<std::string, std::string>> shell_choices() {
+    std::vector<std::pair<std::string, std::string>> out{{"自动", ""}};
+    std::vector<std::string> seen_canonical;
+    for (const char *name : {"bash", "fish", "zsh"}) {
+        for (const char *dir : {"/usr/bin/", "/bin/", "/usr/local/bin/"}) {
+            const std::string candidate = std::string(dir) + name;
+            std::error_code ec;
+            if (::access(candidate.c_str(), X_OK) != 0 ||
+                std::filesystem::is_directory(candidate, ec) || ec) {
+                continue;
+            }
+            const auto canonical = std::filesystem::canonical(candidate, ec);
+            const std::string key = ec ? candidate : canonical.string();
+            bool duplicate = false;
+            for (const auto &s : seen_canonical) {
+                if (s == key) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) {
+                seen_canonical.push_back(key);
+                out.emplace_back(name, key);
+            }
+            break;
+        }
+    }
+    return out;
+}
+
+std::string shell_choice_label(std::string_view shell_path) {
+    if (shell_path.empty()) {
+        return "自动";
+    }
+    for (const auto &choice : shell_choices()) {
+        if (!choice.second.empty() && choice.second == shell_path) {
+            return choice.first;
+        }
+    }
+    const std::size_t slash = shell_path.rfind('/');
+    return std::string(slash == std::string_view::npos
+                           ? shell_path
+                           : shell_path.substr(slash + 1));
+}
+
 } // namespace litty
+

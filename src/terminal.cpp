@@ -925,6 +925,16 @@ bool Terminal::paste(std::string_view text) {
     return true;
 }
 
+void Terminal::set_scrollback_bytes(std::size_t bytes) {
+    if (!ok()) {
+        return;
+    }
+    const std::size_t budget = std::max<std::size_t>(bytes, 64u * 1024u);
+    (void)ghostty_terminal_set(terminal_,
+                               GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES,
+                               &budget);
+}
+
 void Terminal::set_search(std::string_view query) {
     if (!ok()) {
         return;

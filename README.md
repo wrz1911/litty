@@ -51,7 +51,7 @@ Agent 通过 LAP 直接写 PTY（`terminal.run` / `terminal.write`），不假�
 
 ### 🪶 零配置，也有手感
 
-Firefox 风格多标签栏（紧跟最后标签右侧常驻可见的 `+`、悬停高亮动画，标签内右侧 `×` 关闭，放不下时左右 `<` / `>` 平滑滚动）、右键上下文菜单、终端必备回滚搜索（`Ctrl+Shift+F`）、多行粘贴安全确认与中键/拖选 PRIMARY 剪贴板（无全局菜单栏，底部隔开的「设置」入口打开轻盈自绘设置面板）、鼠标拖选 / 双击选词 / 三击选行、Ctrl+Shift+C/V、10 MiB 预算滚轮回滚、IME（text-input-v3）、Kitty 键盘协议、鼠标与焦点上报、四种光标、盒线过程绘制……默认打开就是零配置完成态。
+Firefox 风格多标签栏（紧跟最后标签右侧常驻可见的 `+`、悬停高亮动画，标签内右侧 `×` 关闭，放不下时左右 `<` / `>` 平滑滚动）、右键上下文菜单、终端必备回滚搜索（`Ctrl+Shift+F`）、多行粘贴安全确认与中键/拖选 PRIMARY 剪贴板（无全局菜单栏，底部隔开的「设置」入口打开轻盈自绘设置面板）、鼠标拖选 / 双击选词 / 三击选行、Ctrl+Shift+C/V、10 MiB 预算滚轮回滚（可调至 200 MiB）、新标签自动继承当前工作目录、IME（text-input-v3）、Kitty 键盘协议、鼠标与焦点上报、四种光标、盒线过程绘制……默认打开就是零配置完成态。
 
 目前唯一主动写入磁盘的东西，是那次你调整过的窗口尺寸。
 
@@ -92,7 +92,21 @@ cmake --build build
 ./build/litty --agency-auto-allow /tmp/litty.sock   # 开发 / 测试：自动全授权
 ```
 
-调试可以用 libliui 的 `scripts/lap`；更完整的记录见 [实现细节与验证记录](docs/VERIFICATION.md)。
+调试可以用 libliui 的 `scripts/lap`（或系统包自带的 `libliui-lap`）；更完整的记录见 [实现细节与验证记录](docs/VERIFICATION.md)。
+
+内置 **9 个 LAP 命令**（`libliui-agency/0.3`，均带 JSON Schema 参数校验）：
+
+| 命令 | 参数 | 作用 |
+| --- | --- | --- |
+| `terminal.run` | `command`, `node?` | 向目标标签（默认当前活动标签）shell 写入一行命令并回车执行 |
+| `terminal.write` | `data`, `node?` | 直接向 PTY 写入原始文本/控制字节（支持换行、Ctrl+C 等） |
+| `terminal.status` | `node?` | 返回行列数、回滚位置、光标、鼠标/焦点模式、标题等状态 |
+| `terminal.announce` | `message`, `priority?` | 通过 AT-SPI 向屏幕阅读器播报消息（`polite` / `assertive`） |
+| `terminal.session.open` | `title?`, `activate?` | 新建一个 PTY 标签并返回其 World `node` id |
+| `terminal.session.close` | `node?` | 关闭指定标签（默认当前活动标签），返回剩余标签数 `remaining`；关闭最后一个标签时 litty 正常退出（`remaining: 0`） |
+| `terminal.session.activate` | `node`（必填） | 立即切换激活到指定标签，后续无 `node` 参数命令立即跟随 |
+| `terminal.tabs` | `{}` | 返回有序标签列表 `tabs[{node,label,title,active}]`、`count` 与 `active_node` |
+| `terminal.overlay` | `{}` | 返回当前打开的浮层（`settings` / `menu` / `paste_confirm` / `none`）及其可点控件的窗口逻辑坐标矩形（`id,x,y,w,h`），Agent 可按 `id` 精确点击而无需猜测像素偏移 |
 
 </details>
 
@@ -142,6 +156,7 @@ qdbus6 org.kde.KWin /KWin reconfigure
 
 **标签栏（Firefox 风格）**
 - 紧跟最后一个标签右边的 `+`：平时清晰常驻可见，鼠标划入时高亮胶囊淡入并微放大的动画反馈，移走回落；点击新建标签。
+- **新标签继承当前工作目录**：无论是点 `+`、`Ctrl+Shift+T`、右键「新建标签页」还是 LAP `terminal.session.open`，新标签默认进入当前活动标签 shell 的工作目录（读取 PTY 前台进程组 cwd 并校验目录有效；失效时安全回退默认目录）。
 - 每个标签最右侧有 `×` 关闭按钮（也可鼠标中键点标签直接关闭）。
 - 标签多到放不下时，自动在标签区最左和最右出现 `<` / `>` 滚动按钮（鼠标在标签栏上滚轮也能横向滚动）；标签严格裁剪在控制按钮左侧，绝不遮挡最小化/最大化/关闭。
 - 快捷键：`Ctrl+Shift+T` 新建、`Ctrl+Shift+W` 关闭、`Ctrl+Tab` / `Ctrl+Shift+Tab`（或 `Ctrl+PageDown` / `Ctrl+PageUp`）前后切换、`Alt+1..8` 跳到第 N 个、`Alt+9` 跳到最后一个。
@@ -162,7 +177,14 @@ qdbus6 org.kde.KWin /KWin reconfigure
 
 <p align="center"><img src="docs/assets/litty-settings.png" alt="litty 设置面板（由巽为风引擎求解绘制，品牌蓝胶囊分段、圆角开关与字号步进）" width="78%"></p>
 
-支持主题（深色 / 浅色 / 跟随系统）、窗口背景模糊、光标闪烁、终端字号（11–22pt），全部实时生效并自动写入 `$XDG_CONFIG_HOME/litty/settings.conf`（默认 `~/.config/litty/settings.conf`）；点击面板外、`Esc` 或右上角 `×` 关闭。
+支持以下 10 项设置，改动全部自动原子写入 `$XDG_CONFIG_HOME/litty/settings.conf`（默认 `~/.config/litty/settings.conf`）；点击面板外、`Esc` 或右上角 `×` 关闭：
+- **主题外观**：深色 / 浅色 / 跟随系统（实时生效）。
+- **终端字号**：`11–22pt` 步进（实时生效）。
+- **窗口背景模糊**、**光标闪烁**（实时开关）。
+- **选中自动复制 (PRIMARY)**（默认开）：鼠标拖选/双击/三击后自动写入 PRIMARY，配合中键粘贴。
+- **多行粘贴确认**（默认开）：关闭后多行文本直接粘贴不弹确认框，供熟练用户选择。
+- **新标签 Shell**：`自动`（默认 `$SHELL`）与自动检测本机已安装的 `bash` / `fish` / `zsh`（按真实路径去重）点击循环切换，对**新创建的标签**生效（不会重启当前正在运行的 shell）。
+- **回滚缓冲**：`10–200 MiB`、步进 `10 MiB`（默认 `10 MiB`），对**所有已打开和新建的标签**实时生效。
 
 </details>
 
@@ -179,7 +201,7 @@ qdbus6 org.kde.KWin /KWin reconfigure
 
 > 设置入口已内置在右键菜单最底部（单独隔开一项「设置」），也可按 `Ctrl+,` 打开：支持深色 / 浅色 / 跟随系统主题、窗口背景模糊、光标闪烁与终端字号实时调节，改动自动保存。
 >
-> **后续长期目标（尚未实现）**：标签栏 / 菜单 / 设置控件的 World 语义按钮节点投影（目前 Agent 可通过 `terminal.session.open`、`input.inject` 或快捷键驱动）；少量进阶配置项（默认 shell 路径、回滚字节预算、字体族与连字策略）；分屏（Split Panes，非必需扩展）与 DSH/Node 深度 LAP 客户端适配。日常终端核心交互（复制粘贴、多标签、回滚搜索、多行粘贴保护、主题与字号调节）已完整。
+> **长期目标进展与边界**：日常终端核心交互（复制粘贴、PRIMARY 联动、多标签与 cwd 继承、回滚搜索、多行粘贴保护、主题与字号/回滚/Shell 设置）已完整；Agent 侧已通过 9 个 LAP 命令（含 `terminal.tabs` / `terminal.session.close` / `terminal.session.activate` / `terminal.overlay` 精确控件坐标）实现免坐标标签管理与浮层操作。仍**明确不做分屏（Split Panes）**：分屏树、焦点路由与平铺快捷键会带来明显的交互与复杂度膨胀，与 litty「简洁克制、开箱即用」的定位冲突；字体族/连字等深度字体定制与 DSH/Node 侧专用客户端封装可作为后续按需扩展。
 
 <div align="center"><sub>MIT · Wayland + Vulkan · made with care.</sub></div>
 

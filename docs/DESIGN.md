@@ -390,7 +390,8 @@ LAP 即 libliui Agency Protocol。
   `terminal.session.open` 创建自己的独立 PTY 标签并按节点操作。
 - **右键菜单与设置面板（2027-01-02 新增）**：无全局菜单栏，终端区/标签区右键菜单由 libliui「巽为风」JSON Scene 引擎解析布局渲染（`src/overlay_xun.cpp`），含复制/粘贴/全选/新建/关闭标签，最底部单独隔开「设置」入口；支持 `Ctrl+,` 快捷键。设置面板提供深色/浅色/跟随系统主题（默认仍深色零配置）、窗口背景模糊、光标闪烁、终端字号实时调节与 `settings.conf` 原子持久化，另有中键 PRIMARY 粘贴与光标形状自适应。
 - **终端必备基础交互补齐（2027-01-02）**：`+` 移至最后一个标签右侧并常驻可见（解决平时找不到的问题）；回滚搜索 `Ctrl+Shift+F`（libghostty-vt 原生 `ghostty_search` 后端、实色简洁查找条、计数与双层高亮、自动滚入视野、支持中文 IME 与粘贴搜索词）；多行粘贴安全确认（`OverlayXun::solve_paste_confirm` 确认浮层，`Enter` 确认 / `Esc` 取消，单行粘贴不打扰）；拖选/双击/三击自动写入 PRIMARY 配合中键粘贴。
-- **长期目标（尚未实现，非日常必需）**：chrome/菜单/设置控件的 World 语义按钮投影（方便 Agent 免坐标调用）；少量进阶配置项（默认 shell 路径、回滚字节预算、字体族与连字策略）；分屏（Split Panes）与 DSH/Node LAP 客户端深度集成。
+- **长期目标落地情况（2027-01-02）**：已落地标签管理 LAP 命令（`terminal.session.close` / `terminal.session.activate` / `terminal.tabs`）与浮层控件坐标查询 `terminal.overlay`（比给画布像素按钮硬套 World 语义节点更准确：返回精确命中矩形，Agent 按控件 id 点击即可）、新标签继承当前工作目录（PTTY 前台 pgrp cwd 读取与目录校验回退）、设置面板新增 PRIMARY 自动复制开关、多行粘贴确认开关、新标签 Shell 循环选择与回滚缓冲 10–200 MiB 实时步进。
+- **明确不做与非目标**：**不做分屏（Split Panes）**——分屏树管理、跨 pane 焦点路由、鼠标拖拽分栏线与快捷键体系会显著膨胀应用复杂度并改变简洁的窗口心智模型；字体族/连字策略等深度字体定制与 DSH/Node 专用 LAP 客户端封装留作可选后续扩展。
 
 ---
 

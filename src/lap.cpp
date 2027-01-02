@@ -671,12 +671,17 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
         const bool is_status = command_name == "terminal.status";
         const bool is_announce = command_name == "terminal.announce";
         const bool is_open = command_name == "terminal.session.open";
-        if (!is_run && !is_write && !is_status && !is_announce && !is_open) {
+        const bool is_close = command_name == "terminal.session.close";
+        const bool is_activate = command_name == "terminal.session.activate";
+        const bool is_tabs = command_name == "terminal.tabs";
+        const bool is_overlay = command_name == "terminal.overlay";
+        if (!is_run && !is_write && !is_status && !is_announce && !is_open &&
+            !is_close && !is_activate && !is_tabs && !is_overlay) {
             return LIBLIUI_RESULT_UNSUPPORTED;
         }
         if (is_run) {
             self->mark_agent_activity(2);
-        } else if (is_write || is_open) {
+        } else if (is_write || is_open || is_close || is_activate) {
             self->mark_agent_activity(1);
         }
         const auto args = nlohmann::json::parse(args_json);
@@ -734,6 +739,89 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
             }
             return std::string{kTerminalNode};
         };
+        if (is_tabs) {
+            if (!self->ops.list_tabs) {
+                return LIBLIUI_RESULT_UNSUPPORTED;
+            }
+            const auto tabs = self->ops.list_tabs();
+            nlohmann::json items = nlohmann::json::array();
+            std::string active_node;
+            for (const auto &tab : tabs) {
+                if (tab.active) {
+                    active_node = tab.node;
+                }
+                items.push_back(nlohmann::json{{"node", tab.node},
+                                               {"label", tab.label},
+                                               {"title", tab.title},
+                                               {"active", tab.active}});
+            }
+            return emit_json_result(
+                out_result_json,
+                nlohmann::json{{"tabs", std::move(items)},
+                               {"count", tabs.size()},
+                               {"active_node", active_node}});
+        }
+        if (is_overlay) {
+            const std::string kind =
+                self->ops.overlay_kind ? self->ops.overlay_kind() : std::string{};
+            nlohmann::json boxes = nlohmann::json::array();
+            if (self->ops.overlay_controls) {
+                for (const auto &b : self->ops.overlay_controls()) {
+                    boxes.push_back(nlohmann::json{{"id", b.id},
+                                                   {"x", b.x},
+                                                   {"y", b.y},
+                                                   {"w", b.width},
+                                                   {"h", b.height}});
+                }
+            }
+            return emit_json_result(
+                out_result_json,
+                nlohmann::json{{"open", !kind.empty()},
+                               {"kind", kind.empty() ? "none" : kind},
+                               {"controls", std::move(boxes)}});
+        }
+        if (is_close) {
+            if (!self->ops.close_session) {
+                return LIBLIUI_RESULT_UNSUPPORTED;
+            }
+            const auto node = target_node();
+            if (!node.has_value()) {
+                return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                            "node must be a non-empty string of at most 128 bytes");
+            }
+            const int remaining = self->ops.close_session(*node);
+            if (remaining < 0) {
+                return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                            "unknown terminal node: " + *node);
+            }
+            return emit_json_result(
+                out_result_json,
+                nlohmann::json{{"node", *node},
+                               {"closing", true},
+                               {"remaining", remaining}});
+        }
+        if (is_activate) {
+            if (!self->ops.activate_session) {
+                return LIBLIUI_RESULT_UNSUPPORTED;
+            }
+            if (!args.contains("node") || !args["node"].is_string()) {
+                return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                            "node must be a string");
+            }
+            const std::string node = args["node"].get<std::string>();
+            if (node.empty() || node.size() > 128) {
+                return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                            "node must be a non-empty string of at most 128 bytes");
+            }
+            if (!self->ops.activate_session(node)) {
+                return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                            "unknown terminal node: " + node);
+            }
+            self->active_node_id = node;
+            return emit_json_result(
+                out_result_json,
+                nlohmann::json{{"node", node}, {"active", true}});
+        }
         if (is_announce) {
             if (!args.contains("message") || !args["message"].is_string()) {
                 return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
@@ -1526,18 +1614,58 @@ bool Lap::start(std::string_view app_version, std::string_view socket_path,
     open_command.arguments_json = kOpenArgs;
     open_command.example_json =
         "{\"title\":\"Demo\",\"activate\":true}";
-    if (libliui_agency_world_add_command(impl.world, &run) !=
-            LIBLIUI_RESULT_OK ||
-        libliui_agency_world_add_command(impl.world, &write) !=
-            LIBLIUI_RESULT_OK ||
-        libliui_agency_world_add_command(impl.world, &status_command) !=
-            LIBLIUI_RESULT_OK ||
-        libliui_agency_world_add_command(impl.world, &announce_command) !=
-            LIBLIUI_RESULT_OK ||
-        libliui_agency_world_add_command(impl.world, &open_command) !=
-            LIBLIUI_RESULT_OK) {
-        impl.error = "could not register the terminal commands";
-        return false;
+    libliui_agency_command_desc close_command{};
+    close_command.struct_size =
+        static_cast<std::uint32_t>(sizeof(close_command));
+    close_command.name = "terminal.session.close";
+    close_command.description =
+        "Close a terminal tab by World node id (default: the active tab). "
+        "Closing the last tab exits litty; returns remaining tab count";
+    static constexpr char kCloseArgs[] =
+        "{\"type\":\"object\",\"properties\":{\"node\":{\"type\":\"string\","
+        "\"description\":\"Terminal node id to close; default: active tab\"}}}";
+    close_command.arguments_json = kCloseArgs;
+    close_command.example_json = "{\"node\":\"litty.terminal.2\"}";
+    libliui_agency_command_desc activate_command{};
+    activate_command.struct_size =
+        static_cast<std::uint32_t>(sizeof(activate_command));
+    activate_command.name = "terminal.session.activate";
+    activate_command.description =
+        "Switch the active terminal tab to the given World node id";
+    static constexpr char kActivateArgs[] =
+        "{\"type\":\"object\",\"required\":[\"node\"],\"properties\":{\"node\":"
+        "{\"type\":\"string\",\"description\":\"Terminal node id to activate\"}}}";
+    activate_command.arguments_json = kActivateArgs;
+    activate_command.example_json = "{\"node\":\"litty.terminal\"}";
+    libliui_agency_command_desc tabs_command{};
+    tabs_command.struct_size =
+        static_cast<std::uint32_t>(sizeof(tabs_command));
+    tabs_command.name = "terminal.tabs";
+    tabs_command.description =
+        "List terminal tabs in tab-strip order (node, label, title, active) "
+        "along with the active node id and tab count";
+    tabs_command.arguments_json = kNoArgs;
+    tabs_command.example_json = "{}";
+    libliui_agency_command_desc overlay_command{};
+    overlay_command.struct_size =
+        static_cast<std::uint32_t>(sizeof(overlay_command));
+    overlay_command.name = "terminal.overlay";
+    overlay_command.description =
+        "Report the currently open chrome overlay (settings, menu, "
+        "paste_confirm or none) and clickable control rectangles in window "
+        "logical coordinates so agents can click by control id without "
+        "guessing pixel offsets";
+    overlay_command.arguments_json = kNoArgs;
+    overlay_command.example_json = "{}";
+    for (const libliui_agency_command_desc *cmd :
+         {&run, &write, &status_command, &announce_command, &open_command,
+          &close_command, &activate_command, &tabs_command,
+          &overlay_command}) {
+        if (libliui_agency_world_add_command(impl.world, cmd) !=
+                LIBLIUI_RESULT_OK) {
+            impl.error = "could not register the terminal commands";
+            return false;
+        }
     }
     if (libliui_agency_world_add_command_result_handler(
             impl.world, &Impl::handle_command, &impl,
@@ -1551,6 +1679,12 @@ bool Lap::start(std::string_view app_version, std::string_view socket_path,
 
 bool Lap::active() const noexcept {
     return impl_ != nullptr && impl_->host != nullptr;
+}
+
+void Lap::set_active_node(std::string_view node_id) {
+    if (impl_ != nullptr && !node_id.empty()) {
+        impl_->active_node_id.assign(node_id);
+    }
 }
 
 bool Lap::atspi_available() const noexcept {

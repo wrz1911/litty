@@ -32,6 +32,12 @@ struct OverlayInputs {
     bool cursor_blink = true;
     float blink_anim = 1.0f;
     float font_size = 15.0f;
+    bool auto_primary = true;
+    float auto_primary_anim = 1.0f;
+    bool paste_confirm = true;
+    float paste_confirm_anim = 1.0f;
+    std::string shell_label = "自动";
+    int scrollback_mb = 10;
 };
 
 class OverlayXun {

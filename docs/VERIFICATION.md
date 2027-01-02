@@ -237,3 +237,18 @@ python3 ../libliui/scripts/lap call --socket /path.sock command \
   --params '{"name":"terminal.run","args":{"command":"echo hello"}}'
 python3 ../libliui/scripts/lap capture --socket /path.sock --output /tmp/litty.png
 ```
+
+## 长期目标打磨验证记录（2027-01-02）
+
+本轮落地并验证：新标签继承当前工作目录、LAP 标签管理与浮层控件坐标命令（`terminal.session.close` / `terminal.session.activate` / `terminal.tabs` / `terminal.overlay`）、设置面板 4 项新设置（`auto_primary` / `paste_confirm` / `shell` / `scrollback_mb`）。
+
+- **C++ 单元测试（`ctest --test-dir build -R '^litty\.'`）**：4/4 通过（`litty.terminal`、`litty.ui_chrome`、`litty.settings`、`litty.window_config`）。
+  - `settings_test.cpp`：新增 4 键默认值、显式解析、非法布尔/越界 `scrollback_mb`（5、999）/含空白或非绝对路径 `shell` 回退、`format_settings`/`parse_settings` 往返一致、原子保存读取一致、`shell_choices()` 首项为「自动」且 canonical 路径无重复（Arch `/bin` → `/usr/bin` 软链不产生重复 bash）、`shell_choice_label` 映射正确。
+  - `terminal_test.cpp`：`test_scrollback_budget` 新增运行时 `set_scrollback_bytes(64 KiB)` 调小预算后继续写入 600 行，`scrollback_rows` 从历史 2900+ 收敛到 `< 2000` 且最新行 `fresh row 3599` 完整保留。
+- **私有 KWin 沙箱端到端（`tests/test_ui_chrome.py`）**：
+  - 全部浮层控件（含右键菜单与设置面板）改由 `terminal.overlay` 返回的 `id` 与窗口逻辑坐标矩形定位点击；设置面板 13 个交互控件 id 全部出现且与预期集合完全一致。
+  - 设置面板开关与步进实时写入隔离的 `settings.conf`：`auto_primary` 0→1 往返、`scrollback_mb` 10→30→10、`shell` 循环切到 `/usr/bin/bash` 后通过 `terminal.session.open` 新建标签实测 `$0` 为 `/usr/bin/bash`（再用 `terminal.session.close` 关闭恢复现场），随后循环切回「自动」。
+  - cwd 继承两条路径均通过：`Ctrl+Shift+T` 与右键菜单「新建标签页」在源标签 `cd` 到独立临时目录后，新标签 `pwd > 文件` 读回路径与目标目录完全一致。
+  - LAP 三命令：`terminal.tabs` 的节点集合与 World `role=terminal` 节点集合完全一致；`activate` 后 `terminal.tabs` 的 `active_node` 与无参 `terminal.status` 立即指向新激活节点；`close` 省略 `node` 关闭活动标签、显式 `node` 关闭指定标签均生效；不存在节点与缺必填 `node` 参数均按预期返回 `JsonRpcError`（`-32001` / `-32602`）且进程保持健康。
+  - 多行粘贴确认开关：关闭后多行粘贴不弹浮层（`terminal.overlay` `open=false`）且文本立即进入终端（标记计数 2→4）；重新开启后恢复确认拦截。
+  - 通过 LAP `terminal.session.close` 连续关闭所有标签，最后一个标签关闭返回 `remaining=0` 且 litty 进程以退出码 `0` 干净退出。

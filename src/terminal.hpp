@@ -192,6 +192,8 @@ public:
     };
     void set_search(std::string_view query);
     void clear_search();
+    // Live scrollback byte budget (rounded up to whole pages internally).
+    void set_scrollback_bytes(std::size_t bytes);
     void search_next();
     void search_prev();
     [[nodiscard]] bool search_active() const;

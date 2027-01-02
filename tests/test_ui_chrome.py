@@ -254,6 +254,47 @@ def main() -> int:
                 def term_nodes() -> list[dict]:
                     return [n for n in w.nodes() if n.get("role") == "terminal"]
 
+                def overlay_info() -> dict:
+                    return w.command("terminal.overlay", {})
+
+                def ctrl_center(ctrl_id: str, expect_kind: str | None = None) -> tuple[float, float]:
+                    ov = overlay_info()
+                    if not ov.get("open"):
+                        fail(f"overlay expected open for {ctrl_id}, got {ov}")
+                    if expect_kind is not None and ov.get("kind") != expect_kind:
+                        fail(f"overlay kind expected {expect_kind}, got {ov.get('kind')}")
+                    for c in ov.get("controls", []):
+                        if c.get("id") == ctrl_id:
+                            return (float(c["x"]) + float(c["w"]) * 0.5,
+                                    float(c["y"]) + float(c["h"]) * 0.5)
+                    fail(f"control {ctrl_id} not found in overlay controls: {[c.get('id') for c in ov.get('controls', [])]}")
+
+                def click_ctrl(ctrl_id: str, expect_kind: str | None = None) -> None:
+                    cx, cy = ctrl_center(ctrl_id, expect_kind)
+                    click(cx, cy)
+                    time.sleep(0.15)
+
+                def cfg_values() -> dict[str, str]:
+                    cfg_file = Path(xdg) / "litty" / "settings.conf"
+                    out: dict[str, str] = {}
+                    if cfg_file.exists():
+                        for line in cfg_file.read_text().splitlines():
+                            if "=" in line:
+                                k, v = line.split("=", 1)
+                                out[k.strip()] = v.strip()
+                    return out
+
+                def expect_lap_failure(name: str, args: dict) -> None:
+                    try:
+                        res = w.command(name, args, raw=True)
+                    except Exception as exc:
+                        print(f"  expected LAP error for {name}: {type(exc).__name__}: {str(exc)[:110]}", flush=True)
+                        return
+                    if isinstance(res, dict) and ("error" in res or "result" not in res):
+                        print(f"  expected LAP error result for {name}: {str(res)[:140]}", flush=True)
+                        return
+                    fail(f"{name} with {args} unexpectedly succeeded: {res}")
+
                 # T1: "+" hidden until hover, animated fade-in a                # T1: "+" sits right of the last tab, visible at rest, brighter on hover.
                 move_ptr(120.0, 300.0)
                 time.sleep(0.4)
@@ -415,70 +456,114 @@ def main() -> int:
                 key("Escape")
                 time.sleep(0.15)
 
-                # T5: Settings entry at the bottom (separated) of right-click menu -> Xun settings panel.
+                # T5: Settings panel (all controls located dynamically via terminal.overlay).
+                check(not overlay_info().get("open"), "terminal.overlay reports closed when no overlay is shown")
                 sx0, sy0 = 210.0, 150.0
                 inject({"type": "pointer", "phase": "press", "button": "right", "x": sx0, "y": sy0})
                 inject({"type": "pointer", "phase": "release", "button": "right", "x": sx0, "y": sy0})
                 time.sleep(0.2)
-                # item:settings center y offset from menu origin = 198 + 16 = 214
-                click(sx0 + 90, sy0 + 214)
+                check(overlay_info().get("kind") == "menu", "right-click opens menu kind reported by terminal.overlay")
+                click_ctrl("item:settings", "menu")
                 time.sleep(0.35)
-                grab_png(w, os.path.join(shot_dir, "litty_settings_dark.png"))
+                ov_st = overlay_info()
+                check(ov_st.get("kind") == "settings", "settings panel kind reported by terminal.overlay")
+                expected_ids = {
+                    "theme:0", "theme:1", "theme:2", "fs:dec", "fs:inc",
+                    "sw:blur", "sw:blink", "sw:auto_primary", "sw:paste_confirm",
+                    "sh:cycle", "rb:dec", "rb:inc", "st:close",
+                }
+                actual_ids = {c["id"] for c in ov_st.get("controls", [])}
+                check(expected_ids.issubset(actual_ids),
+                      f"all 13 settings controls exposed with exact hit boxes ({len(actual_ids)} controls)")
+                time.sleep(0.5)
+                grab_png_fresh(w, os.path.join(shot_dir, "litty_settings_dark_new.png"))
 
-                # Settings panel origin: centered horizontally/vertically (w=468, h~286.3)
-                st_ox = (lw - 468.0) * 0.5
-                st_oy = (lh - 286.3) * 0.5
-
-                # Click "浅色" segmented option (theme:1 center local 283+39=322, 65+15=80)
-                click(st_ox + 322, st_oy + 80)
-                time.sleep(0.35)
                 cfg_path = Path(xdg) / "litty" / "settings.conf"
+                click_ctrl("theme:1", "settings")
+                time.sleep(0.3)
                 check(cfg_path.exists() and "theme_mode=1" in cfg_path.read_text(),
                       "selecting light theme in settings panel persists theme_mode=1")
-                grab_png(w, os.path.join(shot_dir, "litty_settings_light.png"))
+                grab_png_fresh(w, os.path.join(shot_dir, "litty_settings_light_new.png"))
                 f_light = grab_stable_bgra(w)
                 bg_r, bg_g, bg_b = pixel(f_light, 200, 420)
                 check(bg_r > 170, f"light theme applied live to terminal pixels rgb=({bg_r},{bg_g},{bg_b})")
 
-                # Click "深色" segmented option (theme:0 center local 240, 80)
-                click(st_ox + 240, st_oy + 80)
-                time.sleep(0.3)
+                click_ctrl("theme:0", "settings")
+                time.sleep(0.25)
                 check("theme_mode=0" in cfg_path.read_text(), "switching back to dark persists theme_mode=0")
 
-                # Font size '+' twice -> 17
-                click(st_ox + 431, st_oy + 221)
-                time.sleep(0.15)
-                click(st_ox + 431, st_oy + 221)
-                time.sleep(0.2)
+                click_ctrl("fs:inc", "settings")
+                click_ctrl("fs:inc", "settings")
                 check("font_size=17" in cfg_path.read_text(), "font size '+' stepper updates to 17 and persists")
 
-                # Toggle blur switch off and cursor blink switch off
-                click(st_ox + 425, st_oy + 128)
-                time.sleep(0.15)
-                click(st_ox + 425, st_oy + 174)
-                time.sleep(0.2)
+                click_ctrl("sw:blur", "settings")
+                click_ctrl("sw:blink", "settings")
                 cfg_text = cfg_path.read_text()
                 check("blur=0" in cfg_text and "cursor_blink=0" in cfg_text,
                       "blur and cursor-blink switches toggle off and persist")
 
-                # Esc closes settings modal
+                # New setting 1: auto_primary switch round trip
+                click_ctrl("sw:auto_primary", "settings")
+                check(cfg_values().get("auto_primary") == "0", "auto_primary switch toggles off and persists")
+                click_ctrl("sw:auto_primary", "settings")
+                check(cfg_values().get("auto_primary") == "1", "auto_primary switch toggles back on and persists")
+
+                # New setting 2: scrollback stepper (10 -> 30 -> 10 MiB)
+                click_ctrl("rb:inc", "settings")
+                click_ctrl("rb:inc", "settings")
+                check(cfg_values().get("scrollback_mb") == "30", "scrollback '+' stepper raises budget to 30 MB")
+                click_ctrl("rb:dec", "settings")
+                click_ctrl("rb:dec", "settings")
+                check(cfg_values().get("scrollback_mb") == "10", "scrollback '-' stepper restores budget to 10 MB")
+
+                # New setting 3: shell cycle -> newly opened tab runs that shell
+                click_ctrl("sh:cycle", "settings")
+                chosen_shell = cfg_values().get("shell", "")
+                check(chosen_shell.startswith("/") and len(chosen_shell) > 1,
+                      f"shell cycle selects an installed shell path: {chosen_shell}")
                 key("Escape")
                 time.sleep(0.2)
-                # Click settings via tab right-click menu bottom too
+                opened_sc = w.command("terminal.session.open", {"title": "ShellCheck", "activate": True})
+                sc_node = opened_sc["node"]
+                time.sleep(1.0)
+                shell_out_file = os.path.join(adir, "new_shell_name.txt")
+                w.command("terminal.run", {"node": sc_node, "command": f"echo $0 > {shell_out_file}"})
+                time.sleep(0.7)
+                shell_argv0 = Path(shell_out_file).read_text().strip()
+                expected_base = os.path.basename(chosen_shell)
+                check(expected_base in os.path.basename(shell_argv0),
+                      f"new tab launched the configured shell (expected {expected_base}, argv0={shell_argv0})")
+                # Close this scratch tab via LAP close command
+                w.command("terminal.session.close", {"node": sc_node})
+                time.sleep(0.5)
+                check(all(t["node"] != sc_node for t in w.command("terminal.tabs", {})["tabs"]),
+                      "terminal.session.close closes the configured-shell scratch tab")
+
+                # Restore shell to automatic (empty shell=)
+                inject({"type": "pointer", "phase": "press", "button": "right", "x": 200, "y": 200})
+                inject({"type": "pointer", "phase": "release", "button": "right", "x": 200, "y": 200})
+                time.sleep(0.2)
+                click_ctrl("item:settings", "menu")
+                time.sleep(0.25)
+                for _ in range(8):
+                    if cfg_values().get("shell", "") == "":
+                        break
+                    click_ctrl("sh:cycle", "settings")
+                check(cfg_values().get("shell", "") == "", "shell choice cycled back to automatic $SHELL")
+                key("Escape")
+                time.sleep(0.2)
+
+                # Tab right-click menu bottom settings entry & close button via overlay hit boxes
                 inject({"type": "pointer", "phase": "press", "button": "right", "x": 60, "y": 19})
+                inject({"type": "pointer", "phase": "release", "button": "right", "x": 60, "y": 19})
                 time.sleep(0.2)
-                # Tab menu: 3 items (32 each) + gaps(2) + bottom sep(9) + settings:
-                # items: new_tab[6..38], close_tab[40..72], close_others[74..106], sep[108..117], settings[119..151] -> center offset = 135
                 grab_png(w, os.path.join(shot_dir, "litty_tab_menu.png"))
-                click(60 + 80, 19 + 135)
-                time.sleep(0.3)
-                # Close via settings close button "st:close" (local center 414+16=430, 18+15=33)
-                click(st_ox + 430, st_oy + 33)
+                click_ctrl("item:settings", "menu")
+                time.sleep(0.25)
+                click_ctrl("st:close", "settings")
                 time.sleep(0.2)
-                # Press Alt+1 to switch back to first tab (works because settings closed)
                 key("1", mods=4)
                 time.sleep(0.15)
-                # Terminal keyboard input works again: type marker via terminal.write
                 w.command("terminal.write", {"data": "reset\n"})
                 time.sleep(0.3)
                 check(proc.poll() is None, "litty remains healthy after full tab/menu/settings acceptance")
@@ -523,12 +608,12 @@ def main() -> int:
                 inject({"type": "pointer", "phase": "press", "button": "right", "x": 200, "y": 200})
                 inject({"type": "pointer", "phase": "release", "button": "right", "x": 200, "y": 200})
                 time.sleep(0.2)
-                click(200 + 90, 200 + 90)  # 全选
+                click(*ctrl_center("item:select_all", "menu"))  # 全选
                 time.sleep(0.2)
                 inject({"type": "pointer", "phase": "press", "button": "right", "x": 200, "y": 200})
                 inject({"type": "pointer", "phase": "release", "button": "right", "x": 200, "y": 200})
                 time.sleep(0.2)
-                click(200 + 90, 200 + 22)  # 复制
+                click(*ctrl_center("item:copy", "menu"))  # 复制
                 time.sleep(0.4)
 
                 def count_marker() -> int:
@@ -566,6 +651,149 @@ def main() -> int:
                 print(f"marker count after Enter confirm: {after_ok_cnt}", flush=True)
                 check(after_ok_cnt > before_paste_cnt,
                       "multi-line paste Enter confirmation pastes content into terminal")
+
+                # T8: Long-term polish goals: cwd inheritance, LAP tab management, paste_confirm switch.
+                cwd_dir = tempfile.mkdtemp(prefix="litty-cwd-inherit-")
+                cwd_real = str(Path(cwd_dir).resolve())
+                t_start = w.command("terminal.tabs", {})
+                cur_active = t_start["active_node"]
+                # Clear any bracketed-paste line-editor buffer left by T7 before cd.
+                w.command("terminal.write", {"node": cur_active, "data": "\u0003"})
+                time.sleep(0.15)
+                w.command("terminal.run", {"node": cur_active, "command": f"cd {cwd_dir}"})
+                time.sleep(0.5)
+
+                # Path A: Ctrl+Shift+T new tab inherits cwd
+                cnt_before_t = w.command("terminal.tabs", {})["count"]
+                key("t", mods=3)  # Ctrl+Shift+T
+                time.sleep(0.8)
+                tabs_after_t = w.command("terminal.tabs", {})
+                check(tabs_after_t["count"] == cnt_before_t + 1,
+                      "Ctrl+Shift+T opens a new tab")
+                new_node_a = tabs_after_t["active_node"]
+                check(new_node_a != cur_active, "new tab via Ctrl+Shift+T becomes active")
+                pwd_out_a = os.path.join(adir, "pwd_a.txt")
+                w.command("terminal.run", {"node": new_node_a, "command": f"pwd > {pwd_out_a}"})
+                time.sleep(0.7)
+                got_cwd_a = str(Path(Path(pwd_out_a).read_text().strip()).resolve())
+                check(got_cwd_a == cwd_real,
+                      f"Ctrl+Shift+T new tab inherits foreground cwd ({got_cwd_a} == {cwd_real})")
+
+                # Path B: right-click menu 'new_tab' also inherits cwd
+                inject({"type": "pointer", "phase": "press", "button": "right", "x": 200, "y": 260})
+                inject({"type": "pointer", "phase": "release", "button": "right", "x": 200, "y": 260})
+                time.sleep(0.2)
+                click_ctrl("item:new_tab", "menu")
+                time.sleep(0.8)
+                tabs_after_menu = w.command("terminal.tabs", {})
+                new_node_b = tabs_after_menu["active_node"]
+                check(new_node_b not in (cur_active, new_node_a), "menu new_tab opens another fresh tab")
+                pwd_out_b = os.path.join(adir, "pwd_b.txt")
+                w.command("terminal.run", {"node": new_node_b, "command": f"pwd > {pwd_out_b}"})
+                time.sleep(0.7)
+                got_cwd_b = str(Path(Path(pwd_out_b).read_text().strip()).resolve())
+                check(got_cwd_b == cwd_real,
+                      f"menu new-tab inherits foreground cwd ({got_cwd_b} == {cwd_real})")
+
+                # LAP tabs / activate / close end-to-end consistency with World terminal nodes
+                t_full = w.command("terminal.tabs", {})
+                tab_ids = [t["node"] for t in t_full["tabs"]]
+                world_term_ids = [n["id"] for n in term_nodes()]
+                check(t_full["count"] == len(t_full["tabs"]),
+                      "terminal.tabs count matches list length")
+                check(set(tab_ids) == set(world_term_ids),
+                      f"terminal.tabs nodes match World terminal nodes ({len(tab_ids)} tabs)")
+                first_node = tab_ids[0]
+                act_res = w.command("terminal.session.activate", {"node": first_node})
+                check(act_res.get("active") is True, "terminal.session.activate returns active=true")
+                t_after_act = w.command("terminal.tabs", {})
+                check(t_after_act["active_node"] == first_node and
+                      next(t for t in t_after_act["tabs"] if t["node"] == first_node)["active"],
+                      "terminal.tabs reflects activated node immediately")
+                st_default = w.command("terminal.status", {})
+                check(st_default.get("node") == first_node,
+                      "default target_node (no args) follows LAP-activated tab immediately")
+
+                close_def = w.command("terminal.session.close", {})
+                check(close_def.get("closing") is True and close_def.get("node") == first_node and
+                      close_def.get("remaining") == t_full["count"] - 1,
+                      f"terminal.session.close with no node closes active tab (remaining={close_def.get('remaining')})")
+                time.sleep(0.5)
+                t_after_close = w.command("terminal.tabs", {})
+                check(all(t["node"] != first_node for t in t_after_close["tabs"]) and
+                      t_after_close["count"] == t_full["count"] - 1,
+                      "closed tab removed from terminal.tabs and sessions")
+
+                # Explicit close of a non-last remaining node (keep at least 1 tab open)
+                victim = next(t["node"] for t in t_after_close["tabs"] if t["node"] != t_after_close["active_node"])
+                w.command("terminal.session.close", {"node": victim})
+                time.sleep(0.5)
+                check(all(t["node"] != victim for t in w.command("terminal.tabs", {})["tabs"]),
+                      "terminal.session.close closes explicitly specified node")
+
+                expect_lap_failure("terminal.session.activate", {"node": "litty.terminal.99999"})
+                expect_lap_failure("terminal.session.close", {"node": "litty.terminal.99999"})
+                expect_lap_failure("terminal.session.activate", {})
+                check(proc.poll() is None, "litty stays alive after invalid LAP close/activate calls")
+
+                # paste_confirm switch OFF -> multi-line paste goes straight to PTY without modal
+                inject({"type": "pointer", "phase": "press", "button": "right", "x": 220, "y": 200})
+                inject({"type": "pointer", "phase": "release", "button": "right", "x": 220, "y": 200})
+                time.sleep(0.2)
+                click_ctrl("item:settings", "menu")
+                time.sleep(0.25)
+                click_ctrl("sw:paste_confirm", "settings")
+                check(cfg_values().get("paste_confirm") == "0", "paste_confirm switch off persists paste_confirm=0")
+                key("Escape")
+                time.sleep(0.2)
+
+                w.command("terminal.run", {"command": "printf 'DIRECT_PC_A9\\nDIRECT_PC_B8\\n'"})
+                time.sleep(0.5)
+                for item_id in ("item:select_all", "item:copy"):
+                    inject({"type": "pointer", "phase": "press", "button": "right", "x": 200, "y": 200})
+                    inject({"type": "pointer", "phase": "release", "button": "right", "x": 200, "y": 200})
+                    time.sleep(0.2)
+                    click_ctrl(item_id, "menu")
+                    time.sleep(0.25)
+                time.sleep(0.3)
+
+                def direct_marker_count() -> int:
+                    return sum(n["value"].count("DIRECT_PC_A9")
+                               for n in term_nodes() if isinstance(n.get("value"), str))
+
+                w.command("terminal.write", {"data": "\u0003"})
+                time.sleep(0.2)
+                dc_before = direct_marker_count()
+                key("v", mods=3)
+                time.sleep(0.6)
+                check(not overlay_info().get("open"),
+                      "multi-line paste with paste_confirm=0 does NOT open confirmation modal")
+                dc_after = direct_marker_count()
+                check(dc_after > dc_before,
+                      f"multi-line paste with paste_confirm=0 pastes immediately ({dc_before} -> {dc_after})")
+
+                # Restore paste_confirm=1 for clean defaults
+                inject({"type": "pointer", "phase": "press", "button": "right", "x": 220, "y": 200})
+                inject({"type": "pointer", "phase": "release", "button": "right", "x": 220, "y": 200})
+                time.sleep(0.2)
+                click_ctrl("item:settings", "menu")
+                time.sleep(0.25)
+                click_ctrl("sw:paste_confirm", "settings")
+                check(cfg_values().get("paste_confirm") == "1", "paste_confirm restored to default on")
+                key("Escape")
+                time.sleep(0.2)
+
+                # Closing the final tab via LAP exits litty cleanly with code 0.
+                for _ in range(20):
+                    tabs_now = w.command("terminal.tabs", {})
+                    if tabs_now["count"] <= 1:
+                        break
+                    w.command("terminal.session.close", {"node": tabs_now["tabs"][-1]["node"]})
+                    time.sleep(0.2)
+                last_close = w.command("terminal.session.close", {})
+                check(last_close.get("remaining") == 0, "closing final tab via LAP reports remaining=0")
+                rc = proc.wait(timeout=8)
+                check(rc == 0, f"closing last tab via LAP exits litty cleanly (exit code {rc})")
 
                 # Final cleanup: close all remaining tabs cleanly (terminate process).
                 print("ALL LITTY UI CHROME / MENU / XUN SETTINGS ACCEPTANCE CHECKS PASSED", flush=True)
