@@ -97,12 +97,22 @@ cmake --build build
 </details>
 
 <details>
-<summary><b>安装到应用菜单</b></summary>
+<summary><b>安装到系统 / 应用菜单（Arch Linux 正式 PKGBUILD）</b></summary>
+
+litty 当前**只以源码形式发布、滚动更新**，默认支持 **Arch Linux rolling**，提供正式 [`packaging/arch/PKGBUILD`](packaging/arch/README.md)（依赖系统 `libliui` 包，版本号跟随 commit 号滚动）。
+
+开发测试期间可以直接链接本地工作目录（相邻 `../libliui` 构建树）运行 `./build/litty`；测试好后提交并推送，再走 `makepkg` 流程打包安装到系统：
 
 ```sh
-install -Dm644 litty.desktop ~/.local/share/applications/litty.desktop
-update-desktop-database ~/.local/share/applications
-kbuildsycoca6
+cd packaging/arch
+makepkg -s --noconfirm
+sudo pacman -U litty-*.pkg.tar.zst
+```
+
+也可以通过 CMake 标准安装规则直接安装到系统（不推荐替代正式打包流程，仅开发调试用）：
+
+```sh
+sudo cmake --install build
 ```
 
 </details>

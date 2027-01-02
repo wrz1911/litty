@@ -1,0 +1,53 @@
+# Maintainer: wrz <wrz@users.noreply.github.com>
+# Official Arch Linux PKGBUILD for litty (rolling source release).
+#
+#   cd packaging/arch
+#   makepkg -s --noconfirm
+
+pkgname=litty
+pkgver=0.1.0
+pkgrel=1
+arch=('x86_64')
+pkgdesc='Native Wayland/Vulkan terminal with LAP and accessibility (built on libliui)'
+url='https://github.com/wrz1911/litty'
+license=('MIT')
+depends=(
+    'libliui'
+    'libghostty-vt'
+    'libxkbcommon'
+    'vulkan-icd-loader'
+    'wayland'
+    'libstdc++'
+)
+makedepends=(
+    'clang>=23'
+    'lld'
+    'cmake>=4'
+    'ninja'
+    'pkgconf'
+    'libliui'
+    'libghostty-vt'
+    'nlohmann-json'
+)
+source=("litty::git+file://$(cd "$startdir/../.." && pwd)#branch=main")
+sha256sums=('SKIP')
+
+pkgver() {
+    cd "$srcdir/litty"
+    printf '0.1.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+build() {
+    cmake -S "$srcdir/litty" -B "$srcdir/build" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_C_COMPILER=clang \
+        -DCMAKE_CXX_COMPILER=clang++ \
+        -DBUILD_TESTING=OFF
+    cmake --build "$srcdir/build" -j "$(nproc)"
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install "$srcdir/build"
+    install -Dm644 "$srcdir/litty/LICENSE" "$pkgdir/usr/share/licenses/litty/LICENSE"
+}

@@ -92,11 +92,17 @@ if(nlohmann_json_FOUND)
 endif()
 target_compile_options(litty_core PRIVATE -Wall -Wextra)
 
+include(GNUInstallDirs)
+
 add_executable(litty src/main.cpp)
 target_link_libraries(litty PRIVATE litty_core)
 if(LITTY_LIBLIUI_RPATH)
     set_target_properties(litty PROPERTIES BUILD_RPATH "${LITTY_LIBLIUI_RPATH}")
 endif()
+
+install(TARGETS litty RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/litty.desktop
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 
 include(CTest)
 if(BUILD_TESTING)
