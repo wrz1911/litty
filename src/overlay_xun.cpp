@@ -1,6 +1,7 @@
 #include "overlay_xun.hpp"
 #include "settings.hpp"
 
+#include <algorithm>
 #include <cstdio>
 
 #include <libliui/core/canvas.h>
@@ -125,6 +126,51 @@ json make_step_button(const std::string &id, const char *symbol, bool enabled,
                 {"state_style", json{{"hover", json{{"custom_fill", "menu_hover"}}}}},
                 {"children", json::array({make_text("lbl:" + id, symbol, "body",
                                                     enabled ? "text" : "text_dim")})}};
+}
+
+libliui_result draw_slider_leaf(libliui_core_canvas *canvas,
+                               const libliui::xun::SolvedNode &node,
+                               int value, bool light, bool active_knob) {
+    constexpr float pad = 7.0f;
+    const float w = node.box.width;
+    const float h = node.box.height;
+    const float track_w = std::max(1.0f, w - 2.0f * pad);
+    const float t = std::clamp(
+        static_cast<float>(value - litty::min_bg_opacity) /
+            static_cast<float>(litty::max_bg_opacity - litty::min_bg_opacity),
+        0.0f, 1.0f);
+    const float cy = node.box.y + h * 0.5f;
+
+    const libliui_color track_bg = light
+        ? libliui_color{0.16f, 0.20f, 0.28f, 0.15f}
+        : libliui_color{0.86f, 0.90f, 1.0f, 0.24f};
+    if (libliui_core_canvas_fill_rect(
+            canvas, libliui_rect{node.box.x + pad, cy - 2.0f, track_w, 4.0f},
+            track_bg, 2.0f) != LIBLIUI_RESULT_OK) {
+        return LIBLIUI_RESULT_INTERNAL;
+    }
+    const libliui_color accent = light
+        ? libliui_color{0.18f, 0.45f, 0.88f, 1.0f}
+        : libliui_color{0.35f, 0.62f, 0.96f, 1.0f};
+    const float fill_w = std::max(4.0f, t * track_w);
+    (void)libliui_core_canvas_fill_rect(
+        canvas, libliui_rect{node.box.x + pad, cy - 2.0f, fill_w, 4.0f},
+        accent, 2.0f);
+
+    const float cx = node.box.x + pad + t * track_w;
+    const float ks = active_knob ? 16.0f : 14.0f;
+    // Subtle halo behind the white knob for crisp contrast on any desktop.
+    const libliui_color halo = light
+        ? libliui_color{0.10f, 0.16f, 0.26f, active_knob ? 0.28f : 0.18f}
+        : libliui_color{0.0f, 0.0f, 0.0f, active_knob ? 0.50f : 0.34f};
+    (void)libliui_core_canvas_fill_rect(
+        canvas, libliui_rect{cx - ks * 0.5f - 1.5f, cy - ks * 0.5f - 1.5f,
+                             ks + 3.0f, ks + 3.0f},
+        halo, (ks + 3.0f) * 0.5f);
+    const libliui_color white{0.98f, 0.99f, 1.0f, 1.0f};
+    return libliui_core_canvas_fill_rect(
+        canvas, libliui_rect{cx - ks * 0.5f, cy - ks * 0.5f, ks, ks},
+        white, ks * 0.5f);
 }
 
 std::optional<libliui::ui::Theme> make_xun_theme(bool light) {
@@ -347,6 +393,31 @@ bool OverlayXun::solve_settings(const OverlayInputs &in, float max_w,
                                  {"align_y", "center"}}},
                      {"children", json::array({font_lbl, fs_row})}};
 
+    json op_val = make_text("op:val", std::to_string(in.background_opacity) + "%",
+                            "body", "text");
+    op_val["layout"]["width"] = size_fixed(42.0f);
+    op_val["style"]["text_align"] = "center";
+    json op_slider = {{"id", "op:slider"},
+                      {"kind", "custom"},
+                      {"leaf", "litty.slider"},
+                      {"layout", {{"width", size_fixed(100.0f)}, {"height", size_fixed(28.0f)}}}};
+    json op_combo = {
+        {"id", "op_combo"},
+        {"kind", "row"},
+        {"layout", {{"width", size_hug()}, {"height", size_hug()}, {"gap", 5}, {"align_y", "center"}}},
+        {"children", json::array({
+            make_step_button("op:dec", "−", in.background_opacity > min_bg_opacity, in.hover_id),
+            op_slider,
+            op_val,
+            make_step_button("op:inc", "+", in.background_opacity < max_bg_opacity, in.hover_id)
+        })}};
+    json opacity_row = {{"id", "row:opacity"},
+                        {"kind", "row"},
+                        {"layout", {{"width", size_fill()}, {"height", size_fixed(34.0f)},
+                                    {"align_y", "center"}}},
+                        {"children", json::array({make_text("lbl_opacity", "背景不透明度", "body", "text", true),
+                                                  op_combo})}};
+
     json primary_sw = make_switch_row(
         "row:primary", "选中自动复制 (PRIMARY)", "sw:auto_primary");
     json paste_sw = make_switch_row(
@@ -399,8 +470,8 @@ bool OverlayXun::solve_settings(const OverlayInputs &in, float max_w,
                   {{"width", size_fixed(468.0f)},
                    {"height", size_hug()},
                    {"padding",
-                    {{"left", 22}, {"right", 22}, {"top", 16}, {"bottom", 16}}},
-                   {"gap", 10}}},
+                    {{"left", 22}, {"right", 22}, {"top", 14}, {"bottom", 14}}},
+                   {"gap", 9}}},
                  {"style",
                   {{"custom_fill", "menu_glass"},
                    {"border", "line"},
@@ -408,6 +479,7 @@ bool OverlayXun::solve_settings(const OverlayInputs &in, float max_w,
                    {"radius", 14.0}}},
                  {"children", json::array({title_row, theme_row, font_row,
                                           make_switch_row("row:blur", "窗口背景模糊", "sw:blur"),
+                                          opacity_row,
                                           make_switch_row("row:blink", "光标闪烁", "sw:blink"),
                                           primary_sw, paste_sw, shell_row, rb_row, footer})}};
     auto scene = libliui::xun::json::scene_from_json(
@@ -558,6 +630,11 @@ void OverlayXun::draw(libliui_core_canvas *canvas, float ox, float oy,
             }
             return draw_switch_leaf(target, node, on, anim);
         }
+        if (node.leaf == "litty.slider") {
+            return draw_slider_leaf(target, node, in.background_opacity,
+                                    in.light_theme,
+                                    in.opacity_dragging || in.hover_id == "op:slider");
+        }
         return LIBLIUI_RESULT_UNSUPPORTED;
     };
     (void)libliui::xun::draw_plan(canvas, placed, leaf_draw, nullptr);
@@ -581,7 +658,7 @@ std::string OverlayXun::hit_id(float sx, float sy, float ox, float oy,
     }
     // hit.chain is deepest-first ([label, row, root]); find the business id.
     static constexpr const char *prefixes[] = {
-        "item:", "theme:", "sw:", "fs:", "st:", "paste:", "sh:", "rb:"};
+        "item:", "theme:", "sw:", "fs:", "st:", "paste:", "sh:", "rb:", "op:"};
     for (const std::string &id : hit.chain) {
         for (const char *p : prefixes) {
             const std::size_t len = std::char_traits<char>::length(p);
@@ -603,12 +680,12 @@ OverlayXun::control_boxes() const {
     std::function<void(const libliui::xun::SolvedNode &)> visit =
         [&](const libliui::xun::SolvedNode &n) {
             static constexpr const char *prefixes[] = {
-                "item:", "theme:", "sw:", "fs:", "st:", "paste:", "sh:", "rb:"};
+                "item:", "theme:", "sw:", "fs:", "st:", "paste:", "sh:", "rb:", "op:"};
             for (const char *p : prefixes) {
                 if (n.id.rfind(p, 0) == 0) {
                     // Skip inner label/value subtexts that share fs:val-like ids?
                     // Keep only interactive ids.
-                    if (n.id != "fs:val" && n.id != "rb:val") {
+                    if (n.id != "fs:val" && n.id != "rb:val" && n.id != "op:val") {
                         out.emplace_back(n.id, n.box);
                     }
                     break;

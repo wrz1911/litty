@@ -23,6 +23,8 @@ struct Settings {
     std::string shell;
     // Scrollback byte budget in MiB (10..200, applied live to all tabs).
     int scrollback_mb = 10;
+    // Window background opacity in percent (30..100). 88 matches the default blur glass look.
+    int background_opacity = 88;
 
     bool operator==(const Settings &) const = default;
 };
@@ -32,6 +34,9 @@ inline constexpr float max_font_size = 22.0f;
 inline constexpr int min_scrollback_mb = 10;
 inline constexpr int max_scrollback_mb = 200;
 inline constexpr int scrollback_step_mb = 10;
+inline constexpr int min_bg_opacity = 30;
+inline constexpr int max_bg_opacity = 100;
+inline constexpr int bg_opacity_step = 5;
 
 // Ordered choices for the settings panel: first entry {"自动", ""}, followed by
 // installed bash/fish/zsh executables (deduplicated by canonical path).

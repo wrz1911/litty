@@ -57,7 +57,8 @@ std::string format_settings(const Settings &settings) {
     out += std::string("auto_primary=") + (settings.auto_primary ? "1\n" : "0\n") +
            std::string("paste_confirm=") + (settings.paste_confirm ? "1\n" : "0\n") +
            "shell=" + settings.shell + "\n" +
-           "scrollback_mb=" + std::to_string(settings.scrollback_mb) + "\n";
+           "scrollback_mb=" + std::to_string(settings.scrollback_mb) + "\n" +
+           "background_opacity=" + std::to_string(settings.background_opacity) + "\n";
     return out;
 }
 
@@ -137,6 +138,14 @@ Settings parse_settings(std::string_view text) {
             if (ec == std::errc{} && end == value.data() + value.size() &&
                 mb >= min_scrollback_mb && mb <= max_scrollback_mb) {
                 out.scrollback_mb = mb;
+            }
+        } else if (key == "background_opacity") {
+            int op = 0;
+            const auto [end, ec] = std::from_chars(
+                value.data(), value.data() + value.size(), op);
+            if (ec == std::errc{} && end == value.data() + value.size() &&
+                op >= min_bg_opacity && op <= max_bg_opacity) {
+                out.background_opacity = op;
             }
         }
     }

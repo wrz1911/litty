@@ -177,6 +177,34 @@ def grab_png_fresh(w: LapWorld, out_path: str) -> None:
         time.sleep(0.2)
 
 
+def grab_bgra_fresh(w: LapWorld) -> tuple[int, int, bytes]:
+    """Grab a fresh BGRA window buffer without draining multiple frames."""
+    last_gen = -1
+    try:
+        r0 = w.client.call("render.snapshot", {"target": "window", "format": "bgra8", "transport": "artifact"}, timeout=5.0)
+        last_gen = int(r0.get("frame_generation", 0))
+    except Exception:
+        pass
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        try:
+            r = w.client.call("render.snapshot", {"target": "window", "format": "bgra8", "transport": "artifact"}, timeout=5.0)
+            art = r.get("artifact") if isinstance(r, dict) else None
+            if art and int(r.get("frame_generation", 0)) > last_gen:
+                size = int(art["size"])
+                out = bytearray()
+                off = 0
+                while off < size:
+                    ch = w.client.call("blob.read", {"id": art["id"], "offset": off, "max_bytes": 256*1024}, timeout=5.0)
+                    out.extend(base64.b64decode(ch["data_base64"]))
+                    off += 256 * 1024
+                return int(r["width"]), int(r["height"]), bytes(out)
+        except Exception:
+            pass
+        time.sleep(0.06)
+    raise TimeoutError("fresh BGRA snapshot timed out")
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         print("usage: test_ui_chrome.py <litty-binary>", file=sys.stderr)
@@ -457,6 +485,9 @@ def main() -> int:
                 time.sleep(0.15)
 
                 # T5: Settings panel (all controls located dynamically via terminal.overlay).
+                # Clear the select-all selection left by T3 so pixel alpha sampling hits pure background.
+                key("Escape")
+                time.sleep(0.2)
                 check(not overlay_info().get("open"), "terminal.overlay reports closed when no overlay is shown")
                 sx0, sy0 = 210.0, 150.0
                 inject({"type": "pointer", "phase": "press", "button": "right", "x": sx0, "y": sy0})
@@ -471,10 +502,11 @@ def main() -> int:
                     "theme:0", "theme:1", "theme:2", "fs:dec", "fs:inc",
                     "sw:blur", "sw:blink", "sw:auto_primary", "sw:paste_confirm",
                     "sh:cycle", "rb:dec", "rb:inc", "st:close",
+                    "op:dec", "op:slider", "op:inc",
                 }
                 actual_ids = {c["id"] for c in ov_st.get("controls", [])}
                 check(expected_ids.issubset(actual_ids),
-                      f"all 13 settings controls exposed with exact hit boxes ({len(actual_ids)} controls)")
+                      f"all 16 settings controls exposed with exact hit boxes ({len(actual_ids)} controls)")
                 time.sleep(0.5)
                 grab_png_fresh(w, os.path.join(shot_dir, "litty_settings_dark_new.png"))
 
@@ -515,6 +547,94 @@ def main() -> int:
                 click_ctrl("rb:dec", "settings")
                 click_ctrl("rb:dec", "settings")
                 check(cfg_values().get("scrollback_mb") == "10", "scrollback '-' stepper restores budget to 10 MB")
+
+                # New setting: background opacity slider drag/click + steppers + pixel alpha verification
+                click_ctrl("op:dec", "settings")
+                check(cfg_values().get("background_opacity") == "83",
+                      "opacity '-' stepper lowers background_opacity from 88 to 83")
+
+                def slider_box() -> dict:
+                    for c in overlay_info()["controls"]:
+                        if c["id"] == "op:slider":
+                            return c
+                    fail("op:slider missing from overlay controls")
+
+                def x_for_opacity(op_val: int) -> float:
+                    sb = slider_box()
+                    tw = float(sb["w"]) - 14.0
+                    return float(sb["x"]) + 7.0 + ((op_val - 30) / 70.0) * tw
+
+                def slider_center_y() -> float:
+                    sb = slider_box()
+                    return float(sb["y"]) + float(sb["h"]) * 0.5
+
+                # Click directly on track at 50%
+                x50 = x_for_opacity(50)
+                yc = slider_center_y()
+                click(x50, yc)
+                time.sleep(0.25)
+                check(cfg_values().get("background_opacity") == "50",
+                      "clicking slider track jumps background_opacity to 50%")
+
+                # Drag from current knob to 70%: live preview changes pixels, release persists config
+                def bg_alpha_sample() -> int:
+                    frame = grab_bgra_fresh(w)
+                    pw, ph, data = frame
+                    off = (int(480 * scale_y) * pw + int(200 * scale_x)) * 4
+                    return data[off + 3]
+
+                alpha_before_drag = bg_alpha_sample()
+                alpha_at_50_before = bg_alpha_sample()
+                check(abs(alpha_at_50_before - 128) <= 4,
+                      f"50% opacity click yields ~128 window alpha on pure background (got {alpha_at_50_before})")
+                sx_cur = x_for_opacity(50)
+                x70 = x_for_opacity(70)
+                inject({"type": "pointer", "phase": "press", "button": "left", "x": sx_cur, "y": yc})
+                for stp in range(1, 6):
+                    xx = sx_cur + (x70 - sx_cur) * stp / 5.0
+                    inject({"type": "pointer", "phase": "move", "x": xx, "y": yc})
+                    time.sleep(0.04)
+                alpha_mid_drag = bg_alpha_sample()
+                inject({"type": "pointer", "phase": "release", "button": "left", "x": x70, "y": yc})
+                time.sleep(0.25)
+                check(cfg_values().get("background_opacity") == "70",
+                      "dragging opacity slider to 70% persists background_opacity=70 on release")
+                check(alpha_mid_drag > alpha_before_drag + 30 and abs(alpha_mid_drag - 178) <= 4,
+                      f"opacity slider drag updates window alpha live without blur (alpha {alpha_before_drag} -> {alpha_mid_drag} ~ 178)")
+                alpha_70 = bg_alpha_sample()
+                check(abs(alpha_70 - 178) <= 4,
+                      f"background stays 70% transparent after release and persists after settings (alpha={alpha_70})")
+
+                # Track extremes clamp to 30% and 100% bounds
+                sb_now = slider_box()
+                yc = slider_center_y()
+                click(float(sb_now["x"]) + 0.5, yc)
+                time.sleep(0.2)
+                check(cfg_values().get("background_opacity") == "30",
+                      "clicking slider far left clamps to minimum 30% opacity")
+                alpha_30 = bg_alpha_sample()
+                check(alpha_30 < 90, f"30% opacity yields low alpha pixel (alpha={alpha_30} ~ 76)")
+
+                click(float(sb_now["x"]) + float(sb_now["w"]) - 0.5, yc)
+                time.sleep(0.2)
+                check(cfg_values().get("background_opacity") == "100",
+                      "clicking slider far right clamps to 100% opacity")
+                alpha_100 = bg_alpha_sample()
+                check(alpha_100 >= 254, f"100% opacity yields fully opaque alpha pixel (alpha={alpha_100})")
+                click_ctrl("op:inc", "settings")
+                check(cfg_values().get("background_opacity") == "100",
+                      "clicking '+' at 100% stays clamped at 100%")
+
+                # Restore default 88% precisely (align via steppers after approximate slider click)
+                x88 = x_for_opacity(88)
+                click(x88, yc)
+                for _ in range(6):
+                    cur_op = int(cfg_values().get("background_opacity", "88"))
+                    if cur_op == 88:
+                        break
+                    click_ctrl("op:inc" if cur_op < 88 else "op:dec", "settings")
+                check(cfg_values().get("background_opacity") == "88",
+                      "background_opacity restored to default 88%")
 
                 # New setting 3: shell cycle -> newly opened tab runs that shell
                 click_ctrl("sh:cycle", "settings")

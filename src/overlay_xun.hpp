@@ -38,6 +38,8 @@ struct OverlayInputs {
     float paste_confirm_anim = 1.0f;
     std::string shell_label = "自动";
     int scrollback_mb = 10;
+    int background_opacity = 88;
+    bool opacity_dragging = false;
 };
 
 class OverlayXun {

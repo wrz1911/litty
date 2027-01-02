@@ -252,3 +252,15 @@ python3 ../libliui/scripts/lap capture --socket /path.sock --output /tmp/litty.p
   - LAP 三命令：`terminal.tabs` 的节点集合与 World `role=terminal` 节点集合完全一致；`activate` 后 `terminal.tabs` 的 `active_node` 与无参 `terminal.status` 立即指向新激活节点；`close` 省略 `node` 关闭活动标签、显式 `node` 关闭指定标签均生效；不存在节点与缺必填 `node` 参数均按预期返回 `JsonRpcError`（`-32001` / `-32602`）且进程保持健康。
   - 多行粘贴确认开关：关闭后多行粘贴不弹浮层（`terminal.overlay` `open=false`）且文本立即进入终端（标记计数 2→4）；重新开启后恢复确认拦截。
   - 通过 LAP `terminal.session.close` 连续关闭所有标签，最后一个标签关闭返回 `remaining=0` 且 litty 进程以退出码 `0` 干净退出。
+
+## 背景不透明度自由调节验证（2027-01-02）
+
+- 新增 `settings.background_opacity`（默认 `88`，范围 `30–100`），窗口底色 alpha 直接由该值决定，模糊开关（`set_background_blur`）独立叠加；顶/底栏底色 alpha 按同比例绘制；不透明度 `< 100%` 时保留窗口圆角（最大化/全屏/平铺时仍为直角）。
+- 设置面板新增「背景不透明度」行（紧随「窗口背景模糊」下方）：`op:dec`（−5%）+ `op:slider` 自绘滑条（拖动 1% 精度实时预览、点击轨道跳转、`release` 或关闭面板时原子落盘）+ `op:inc`（+5%）。设置面板交互控件总数由 13 增至 16，`terminal.overlay` 全部精确返回。
+- **像素级 BGRA alpha 实测（私有 KWin 沙箱，关闭模糊状态）**：
+  - 默认 88% → 背景像素 alpha `224`（`0.88×255=224.4`）；
+  - 滑条点击 50% 位置 → 配置 `background_opacity=50`，像素 alpha `128`（预乘 RGB 同步从 `(24,26,32)` 变为 `(13,15,18)`，证明预乘 alpha 合成输出正常）；
+  - 拖动 50%→70% 过程中像素 alpha 实时变为 `178`（未松手时配置仍为 `50`），松手后配置写入 `70` 且 alpha 保持 `178`；
+  - 滑条点最左端 → 配置 `30`、像素 alpha `< 90`（实测约 `76`）；点最右端 → 配置 `100`、alpha `255`；在 100% 继续点 `op:inc` 保持 `100` 不变；
+  - `settings_test.cpp` 覆盖 `background_opacity` 默认 88、合法值 45/65 往返、越界 20/101 与非数字回退 88。
+- 4/4 CTest 全部通过（`litty.terminal`、`litty.ui_chrome`、`litty.settings`、`litty.window_config`）。

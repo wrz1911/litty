@@ -21,7 +21,8 @@ int main() {
     Settings def{};
     check(def.theme_mode == 0 && def.blur && def.cursor_blink &&
               def.font_size == 15.0f && def.auto_primary && def.paste_confirm &&
-              def.shell.empty() && def.scrollback_mb == 10,
+              def.shell.empty() && def.scrollback_mb == 10 &&
+              def.background_opacity == 88,
           "default settings match dark + blur + blink + 15pt + new defaults");
 
     // Partial keys merge over defaults; invalid values keep defaults.
@@ -46,6 +47,7 @@ int main() {
     custom.paste_confirm = false;
     custom.shell = "/bin/bash";
     custom.scrollback_mb = 50;
+    custom.background_opacity = 65;
     check(parse_settings(format_settings(custom)) == custom,
           "format_settings / parse_settings round-trip");
 
@@ -81,6 +83,13 @@ int main() {
           "shell whitespace rejected and oversized scrollback rejected");
     check(parse_settings("shell=/tmp/b\n").shell == "/tmp/b",
           "valid absolute shell path without whitespace accepted");
+
+    check(parse_settings("background_opacity=45\n").background_opacity == 45,
+          "background_opacity 45 accepted");
+    check(parse_settings("background_opacity=20\n").background_opacity == 88 &&
+              parse_settings("background_opacity=101\n").background_opacity == 88 &&
+              parse_settings("background_opacity=abc\n").background_opacity == 88,
+          "background_opacity out-of-range and non-numeric fall back to 88");
 
     // Shell choices: first entry is automatic (empty path), canonical dedup.
     const auto choices = shell_choices();

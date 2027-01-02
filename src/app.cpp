@@ -218,6 +218,7 @@ private:
     void open_settings();
     void close_settings();
     void apply_settings_now();
+    void update_opacity_drag(float screen_x);
     void sync_color_scheme_watch();
     void draw_top_bar_tooltip(Canvas &canvas);
     void open_search_bar();
@@ -305,6 +306,7 @@ private:
     std::size_t context_menu_tab_ = 0;
     bool context_menu_is_tab_ = false;
     bool settings_open_ = false;
+    bool opacity_dragging_ = false;
     Settings settings_{};
     OverlayXun xun_overlay_;
     float overlay_ox_ = 0.0f;
@@ -378,11 +380,12 @@ void LittyApp::on_frame(Canvas &canvas) {
             applied_blur_radius_ = blur_radius;
         }
     }
-    // Transparent background only when the compositor actually provides
-    // background blur; without blur the window stays visually opaque.
-    const bool translucent = window_ && window_->background_blur_active();
+    // Background opacity is an explicit user setting (30..100%). Blur is an
+    // optional compositor filter layered on top when enabled and translucent.
     const float background_alpha =
-        translucent ? theme_.background_alpha : 1.0f;
+        std::clamp(settings_.background_opacity, min_bg_opacity, max_bg_opacity) /
+        100.0f;
+    const bool translucent = background_alpha < 0.999f;
     if (!canvas.fill_rect(
             Rect{0.0f, 0.0f, size->width, size->height},
             to_color(theme_.background, background_alpha),
@@ -889,6 +892,21 @@ void LittyApp::on_pointer(const PointerEvent &event) {
 
     // 1. Settings modal has highest pointer priority.
     if (settings_open_) {
+        // Active slider drag: Wayland implicit pointer grab delivers move and
+        // release to this window even if the cursor leaves the panel bounds.
+        if (opacity_dragging_) {
+            if (event.type == PointerEventType::move) {
+                update_opacity_drag(event.x);
+                return;
+            }
+            if (release) {
+                opacity_dragging_ = false;
+                (void)save_settings(settings_);
+                refresh_overlay_plan();
+                (void)window_->request_frame();
+                return;
+            }
+        }
         if (event.type == PointerEventType::move ||
             event.type == PointerEventType::enter) {
             bool inside = false;
@@ -975,6 +993,17 @@ void LittyApp::on_pointer(const PointerEvent &event) {
                     apply_settings_now();
                     (void)save_settings(settings_);
                     refresh_overlay_plan();
+                } else if (hid == "op:dec" || hid == "op:inc") {
+                    settings_.background_opacity = std::clamp(
+                        settings_.background_opacity +
+                            (hid == "op:inc" ? bg_opacity_step : -bg_opacity_step),
+                        min_bg_opacity, max_bg_opacity);
+                    apply_settings_now();
+                    (void)save_settings(settings_);
+                    refresh_overlay_plan();
+                } else if (hid == "op:slider") {
+                    opacity_dragging_ = true;
+                    update_opacity_drag(event.x);
                 } else if (hid == "st:close") {
                     close_settings();
                     return;
@@ -2203,6 +2232,8 @@ OverlayInputs LittyApp::current_overlay_inputs() const {
     in.paste_confirm_anim = switch_paste_anim_;
     in.shell_label = shell_choice_label(settings_.shell);
     in.scrollback_mb = settings_.scrollback_mb;
+    in.background_opacity = settings_.background_opacity;
+    in.opacity_dragging = opacity_dragging_;
     return in;
 }
 
@@ -2329,6 +2360,10 @@ void LittyApp::open_settings() {
 }
 
 void LittyApp::close_settings() {
+    if (opacity_dragging_) {
+        opacity_dragging_ = false;
+        (void)save_settings(settings_);
+    }
     settings_open_ = false;
     menu_hover_id_.clear();
     if (window_) {
@@ -2367,6 +2402,25 @@ void LittyApp::apply_settings_now() {
         (void)window_->request_frame();
     }
     sync_color_scheme_watch();
+}
+
+void LittyApp::update_opacity_drag(float screen_x) {
+    for (const auto &entry : xun_overlay_.control_boxes()) {
+        if (entry.first != "op:slider") {
+            continue;
+        }
+        constexpr float pad = 7.0f;
+        const float track_w = std::max(1.0f, entry.second.width - 2.0f * pad);
+        const float local_x = screen_x - overlay_ox_ - entry.second.x;
+        const float t = std::clamp((local_x - pad) / track_w, 0.0f, 1.0f);
+        settings_.background_opacity = std::clamp(
+            static_cast<int>(std::lround(
+                min_bg_opacity + t * (max_bg_opacity - min_bg_opacity))),
+            min_bg_opacity, max_bg_opacity);
+        apply_settings_now();
+        refresh_overlay_plan();
+        break;
+    }
 }
 
 void LittyApp::sync_color_scheme_watch() {
@@ -2909,7 +2963,7 @@ void LittyApp::render(Canvas &canvas, Session &session, const Snapshot &snap) {
 }
 
 float LittyApp::window_corner_radius() const {
-    const bool translucent = window_ && window_->background_blur_active();
+    const bool translucent = settings_.background_opacity < max_bg_opacity;
     if (!translucent || maximized_ || fullscreen_ || tiled_) {
         return 0.0f;
     }
@@ -2964,7 +3018,10 @@ void LittyApp::draw_chrome(Canvas &canvas) {
     const float top_height = theme_.top_bar_height;
     const float bottom_height = theme_.bottom_bar_height;
     const float radius = window_corner_radius();
-    const Color bar = to_color(theme_.bar_background);
+    const Color bar = to_color(
+        theme_.bar_background,
+        std::clamp(settings_.background_opacity, min_bg_opacity, max_bg_opacity) /
+            100.0f);
     (void)canvas.fill_rect_radii(
         Rect{0.0f, 0.0f, window_width_, top_height}, bar,
         std::array<float, 4>{radius, radius, 0.0f, 0.0f});
