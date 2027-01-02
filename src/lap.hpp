@@ -13,6 +13,7 @@
 #include "terminal.hpp"
 
 namespace libliui::core {
+class Application;
 class Window;
 }
 
@@ -108,7 +109,8 @@ public:
 
     [[nodiscard]] bool start(
         std::string_view app_version, std::string_view socket_path,
-        libliui::core::Window &window, LapOps ops, bool auto_allow = false);
+        libliui::core::Window &window, libliui::core::Application &application,
+        LapOps ops, bool auto_allow = false);
     [[nodiscard]] bool active() const noexcept;
     [[nodiscard]] bool atspi_available() const noexcept;
 

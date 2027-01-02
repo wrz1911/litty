@@ -45,9 +45,19 @@
   后自动隐藏并恢复 25 行，不参与滚屏与选区。
 - 运行期授权审批：`--agency SOCKET` 开启 LAP 时每个连接在 `session.hello` 前由用户
   审批——底栏提示 + Enter 允许 / Esc 拒绝；同一请求在 AT-SPI 暴露 host-only
-  `Agent access request` dialog（`allow`/`deny` 动作，Agent 快照不可见）；客户端断开
-  自动清理；审批期间终端键盘/指针/粘贴输入被拦截（顶栏窗口控制仍可用）；开发/测试
-  可用 `--agency-auto-allow SOCKET` 自动全授权。
+  `Agent access request` dialog（`allow`/`deny` 动作，Agent 快照不可见）；pending 期间
+  连接收到 `session.authorization_pending` 通知，非 hello 请求返回 `authorization_pending`
+  错误且不断连；未决审批 **60 秒超时自动回收槽位**并向客户端回 `authorization_expired`
+  （`pending_auth_timeout_ms`）；客户端断开自动清理；审批期间终端键盘/指针/粘贴输入被
+  拦截（顶栏窗口控制仍可用）；开发/测试可用 `--agency-auto-allow SOCKET` 自动全授权。
+- **LAP 0.3 传输与自纠错**：`hello` 只接受 `libliui-agency/0.3`（0.1/0.2 回 `-32602`）；
+  `act`/`command` 在 handler 前按 `action_details` / `arguments_json` 做 JSON Schema 预检
+  （非法参数回 `-32602`）；命令与动作失败时把具体原因原文放进 `error.message`（命令经
+  `out_error_message` 出参、动作经 `libliui_agency_world_set_error_message`）；`command`
+  响应为 `{result, seq, time, semantic_changed, ...}` envelope；`fd_listener` 将 server
+  socket fd 挂到应用 `watch_fd`（sd_event）即时驱动 `host_tick`（回调只 `post` 合并，
+  不内联重入 `server_poll`），订阅推送 `observe.event` 零轮询到达；fd 驱动与 64ms/16ms
+  状态/AT-SPI 定时器并存。
 - 多标签页：顶栏 tab 区显示每个终端标签（标题跟随 shell，活动标签高亮）；Ctrl+Shift+T
   新建标签（独立 shell/PTY）、Ctrl+Shift+W 关闭、Ctrl+Tab / Ctrl+PageDown 下一个、
   Ctrl+Shift+Tab / Ctrl+PageUp 上一个；点击 tab 切换；标签的 shell 退出自动关闭该标签，
@@ -180,6 +190,43 @@
   只包含窗口表面（1440×900），不包含合成器绘制的外部阴影。
 - 撤销：删除 `litty-shadow` 规则组并从 `Order=` 移除；若没有其他规则，直接
   `rm ~/.config/kwinrulesrc && qdbus6 org.kde.KWin /KWin reconfigure`。
+
+## 上游 libliui 大版本适配记录（2027-01-02，LAP 0.3 / SOVERSION 3）
+
+上游自 2026-12-28 起的关键变化（litty 适配基线 `3bddd8aa`）：
+
+- **LAP 与授权 ABI**：`ac9516a6`（LAP 0.2：真推送、内核背压、写租约、server fd listener）；
+  `176d759c` 一次升到 LAP **0.3**（线协议 `libliui-agency/0.3` 强校验、`command_result_fn` 尾部新增
+  `char **out_error_message` 出参、schema 预检、16 个结构化 `describe` methods、`command` envelope、
+  diff 订阅与幂等）；`eb9ba9ea` 加 AT_HELLO 60 秒超时泄压与 `pending_auth_timeout_ms`
+  （`libliui_agency` SOVERSION 2→3，`libliui_agency_host` SOVERSION 1，`libliui_unix` SOVERSION 1）。
+- **构建与测试体系**：统一测试注册与 `IMAGE` 正分支 preset（`jing-image` → `build-jing-image`），
+  `scripts/lap` 重构为 0.3 Agent First 客户端，GUI 测试默认隔离虚拟 KWin。
+- **纯新增公共能力（litty 保留现有路径，未强制切换）**：layer-shell 窗口角色
+  `libliui_core_window_create_layer`（`471e6c5b`）、输出逻辑几何查询 `output_geometry`（`99f07238`）、
+  公共后台剪贴板模块 `ext-data-control-v1`（`3bddd8aa`）；上游 libliui 包构建已
+  开启 IMAGE/ICONS/文件选择模块。
+
+litty 适配内容：
+
+1. 适配 LAP 0.3 回调签名：`handle_command` 补第 5 个参数
+   `char **out_error_message`，与 `handle_action` 一起写入具体错误原因原文。
+2. `server.pending_auth_timeout_ms` 显式 60000ms；接入 `libliui_agency_server_set_fd_listener` +
+   `Application::watch_fd` + `post` 合并唤醒驱动 `tick_impl()`；析构时先注销 fd listener 再销毁 host。
+3. CMake 默认构建树改为 `../libliui/build-jing-image`，并在 configure 时校验 `LIBLIUI_BUILD_IMAGE=ON`
+   与 `liblibliui_image.so` 存在，杜绝链到 `build-jing-release` 关闭 IMAGE 后残留的旧 `.so`。
+4. `tools/bench_lap.py`、`tools/longrun_check.py` 的 hello 协议改为 `0.3`（`command` 结果 `["result"]` 原本就
+   对应 0.3 envelope 中的内层 `result`，无需多解一层）。
+
+验证（均在 `VirtualKWinSandbox` 隔离虚拟 KWin 中运行，不碰用户桌面，结束后零残留进程）：
+
+- litty `ctest` 2/2 通过；`git diff --check` 干净。
+- LAP 0.3 集成测试 **20/20 通过**：0.1 拒绝 `-32602`、0.3 握手、16 项 `describe`、0.3 `command` envelope、
+  终端输出、底栏自动显示与「Agent 正在操作…」（`input.inject` 平均 RTT **0.26ms**）、订阅后无轮询收到
+  `observe.event` 被动推送、命令/动作错误原因原文透传、schema `-32602` 预检、合法选区与滚动、
+  PNG inline 与官方 `scripts/lap capture`；`--agency` 下收到 `session.authorization_pending`
+  （`timeout_ms=60000`）与 pending 期非 hello 错误不断连、KWin fake_input 真实键盘 Enter 批准并授予能力、Esc 拒绝返回 `authorization denied`。
+- `tools/bench_lap.py` 与 `tools/longrun_check.py` 短时冒烟均 `rc=0`（50 万行 `seq` 约 0.14s，churn 后 fd 41→41、线程 7→7；虚拟 KWin 下环境数值仅作回归对照，不替代桌面基线）。
 
 ## 用 LAP 调试/观察
 

@@ -24,7 +24,7 @@ import os
 import socket
 import time
 
-HELLO = {"protocol": "libliui-agency/0.1", "profile": "agent"}
+HELLO = {"protocol": "libliui-agency/0.3", "profile": "agent"}
 
 
 class Conn:

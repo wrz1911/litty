@@ -78,6 +78,9 @@ python3 tools/bench_lap.py --socket /run/user/1000/litty-debug.sock --pid "$(pgr
    每次 `agency_host_tick` 的 AT-SPI sync（约 0.13ms）与循环唤醒。litty 改为双定时器：
    空闲 64ms；存在 LAP 客户端、Agent 活动或待审批时切换到 16ms，通过 `post` 任务安全
    销毁快速定时器。空闲 CPU 降到 0.25%（有 LAP 无客户端）/ 0.17%（无 LAP）。
+   **2027-01-02 LAP 0.3 更新**：在双定时器之外增加 server `fd_listener` + `watch_fd` +
+   `post` 合并驱动，socket 读写与订阅推送由 sd_event 即时唤醒，不再等 16/64ms tick。
+   虚拟 KWin 实测 `input.inject` 平均 RTT 0.26ms、`terminal.status` 往返约 0.5–3.5ms。
 3. **回滚默认值过小**：libghostty-vt 默认 `SCROLLBACK_MAX_BYTES = 10,000` 字节（页粒度
    下仅约 550 行）；终端不可接受。litty 设为 10 MiB（Ghostty 默认），103 列约 11,250 行；
    单测 `test_scrollback_budget` 覆盖 3000 行历史保留。

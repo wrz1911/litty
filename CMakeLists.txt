@@ -23,8 +23,11 @@ pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
 # of both repositories builds without installing anything system-wide.
 set(LITTY_LIBLIUI_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../libliui"
     CACHE PATH "libliui source tree")
+# build-jing-image is libliui's official Release preset with LIBLIUI_BUILD_IMAGE=ON
+# (litty encodes render.snapshot PNGs with libliui_image). Plain jing-release
+# defaults LIBLIUI_BUILD_IMAGE to OFF and can leave stale liblibliui_image.so files.
 set(LITTY_LIBLIUI_BUILD_DIR
-    "${CMAKE_CURRENT_SOURCE_DIR}/../libliui/build-jing-release"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../libliui/build-jing-image"
     CACHE PATH "libliui build tree")
 
 find_package(libliui CONFIG QUIET)
@@ -39,11 +42,23 @@ else()
             "litty: libliui was not found. Install libliui, or build it in "
             "${LITTY_LIBLIUI_BUILD_DIR} (or set LITTY_LIBLIUI_BUILD_DIR).")
     endif()
-    if(NOT EXISTS "${LITTY_LIBLIUI_BUILD_DIR}/liblibliui_image.so")
+    set(_litty_libliui_image_on FALSE)
+    if(EXISTS "${LITTY_LIBLIUI_BUILD_DIR}/CMakeCache.txt")
+        file(STRINGS "${LITTY_LIBLIUI_BUILD_DIR}/CMakeCache.txt"
+            _litty_image_cache_line REGEX "^LIBLIUI_BUILD_IMAGE:BOOL=")
+        if(_litty_image_cache_line STREQUAL "LIBLIUI_BUILD_IMAGE:BOOL=ON")
+            set(_litty_libliui_image_on TRUE)
+        endif()
+    endif()
+    if(NOT _litty_libliui_image_on OR
+       NOT EXISTS "${LITTY_LIBLIUI_BUILD_DIR}/liblibliui_image.so")
         message(FATAL_ERROR
-            "litty: the libliui image module is required for PNG rendering; "
-            "configure libliui with -DLIBLIUI_BUILD_IMAGE=ON and build it in "
-            "${LITTY_LIBLIUI_BUILD_DIR}.")
+            "litty: libliui build tree ${LITTY_LIBLIUI_BUILD_DIR} does not have "
+            "LIBLIUI_BUILD_IMAGE=ON. Use libliui's jing-image preset: "
+            "cmake --preset jing-image && cmake --build --preset jing-image "
+            "--target libliui_core libliui_unix libliui_agency "
+            "libliui_agency_host libliui_image, or pass "
+            "-DLITTY_LIBLIUI_BUILD_DIR=... to an IMAGE=ON build tree.")
     endif()
     foreach(component IN ITEMS core unix agency agency_host image)
         add_library(libliui::${component} SHARED IMPORTED)

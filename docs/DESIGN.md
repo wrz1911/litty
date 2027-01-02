@@ -308,10 +308,12 @@ LAP 即 libliui Agency Protocol。
   窗口捕获与内容一致（1440×900，960×600 逻辑 @1.5×）；窗口边缘 6px 为 resize 命中区。
 - **运行期授权审批**：`--agency SOCKET` 时每个 LAP 连接在 `session.hello` 前进入审批；
   底栏提示 + Enter 允许 / Esc 拒绝；同一请求投影为 host-only `Agent access request`
-  dialog（AT-SPI allow/deny 动作，Agent 快照不可见）；客户端断开自动清理；开发测试用
+  dialog（AT-SPI allow/deny 动作，Agent 快照不可见）；pending 期回执明确，未决审批 60 秒
+  自动超时泄压（LAP `libliui-agency/0.3` 服务端保证）；客户端断开自动清理；开发测试用
   `--agency-auto-allow SOCKET` 自动全授权。
-- **定时与性能**：自适应 World tick（无客户端空闲 64ms；LAP 客户端连接/Agent 活动/
-  待审批 16ms，双定时器切换）；libliui 定时器精度修复（sd-event accuracy 1ms，解放
+- **定时与性能**：`fd_listener` 将 server socket fd 挂入应用 `watch_fd` 即时驱动 LAP 读写与
+  订阅推送（回调只 `post` 不内联重入 `server_poll`）；自适应状态定时器（无客户端空闲 64ms；
+  LAP 客户端连接/Agent 活动/待审批切换快速 tick）保留用于审批 TTL、状态栏与 AT-SPI 同步；libliui 定时器精度修复（sd-event accuracy 1ms，解放
   默认 250ms 松弛）；回滚预算默认 10 MiB。基线（2026-12-28，见
   [PERFORMANCE.md](PERFORMANCE.md)）：status ~17ms、按键回显 ~23ms、seq 50 万行 ~0.36s、
   长输出后 RSS 84.8MB 稳定；空闲 CPU 0.2–0.5%（无客户端）/~1.3–1.7%（有连接）。

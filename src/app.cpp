@@ -1819,7 +1819,7 @@ int LittyApp::run(const Options &options) {
             (void)window_->request_frame();
         }
     };
-    if (!lap_->start("0.1.0", options.agency_socket, *window_,
+    if (!lap_->start("0.1.0", options.agency_socket, *window_, *app_,
                      std::move(ops), options.agency_auto_allow)) {
         std::fprintf(stderr, "litty: %s\n", lap_->last_error().c_str());
         return 1;

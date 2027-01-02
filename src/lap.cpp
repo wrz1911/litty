@@ -4,6 +4,7 @@
 #include <libliui/agency/agency.h>
 #include <libliui/agency/text_surface.h>
 #include <libliui/agency_host/host.h>
+#include <libliui/core/application.hpp>
 #include <libliui/core/window.hpp>
 #include <libliui/image/image.h>
 
@@ -11,12 +12,14 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -249,6 +252,10 @@ std::string capability_names(std::uint32_t capabilities) {
 struct Lap::Impl {
     libliui_agency_host *host = nullptr;
     libliui_agency_world *world = nullptr;
+    libliui::core::Application *app_loop = nullptr;
+    std::map<int, libliui::core::EventSource> fd_sources;
+    std::atomic<bool> io_poll_posted{false};
+    bool closing = false;
     std::string socket_path;
     std::string app_version;
     std::string error;
@@ -295,11 +302,18 @@ struct Lap::Impl {
     static libliui_result LIBLIUI_CALL handle_command(void *userdata,
                                                        const char *name,
                                                        const char *args_json,
-                                                       char **out_result_json);
+                                                       char **out_result_json,
+                                                       char **out_error_message);
     static libliui_result LIBLIUI_CALL handle_action(void *userdata,
                                                       const char *node,
                                                       const char *action,
                                                       const char *args_json);
+    static void LIBLIUI_CALL on_fd_watch(void *userdata, int fd, bool active,
+                                         uint32_t events);
+    void on_fd_watch_impl(int fd, bool active, uint32_t events);
+    void schedule_io_tick();
+    static void io_tick_task(void *userdata);
+    void tick_impl();
     [[nodiscard]] libliui_result announce(std::string_view message,
                                           bool assertive) const;
     void poll_authorizations();
@@ -623,13 +637,33 @@ libliui_result emit_json_result(char **out_result_json,
 // projection as human input.
 libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
     void *userdata, const char *name, const char *args_json,
-    char **out_result_json) {
+    char **out_result_json, char **out_error_message) {
     auto *self = static_cast<Impl *>(userdata);
+    if (out_error_message != nullptr) {
+        *out_error_message = nullptr;
+    }
     if (self == nullptr || name == nullptr || args_json == nullptr ||
         out_result_json == nullptr) {
         return LIBLIUI_RESULT_INVALID_ARGUMENT;
     }
     *out_result_json = nullptr;
+    // LAP 0.3: non-OK (except UNSUPPORTED) surfaces this exact reason in
+    // JSON-RPC error.message so agents can self-correct.
+    const auto fail = [out_error_message](libliui_result code,
+                                          std::string_view message)
+        -> libliui_result {
+        if (out_error_message != nullptr &&
+            code != LIBLIUI_RESULT_OK &&
+            code != LIBLIUI_RESULT_UNSUPPORTED && !message.empty()) {
+            char *copy = static_cast<char *>(std::malloc(message.size() + 1u));
+            if (copy != nullptr) {
+                std::memcpy(copy, message.data(), message.size());
+                copy[message.size()] = '\0';
+                *out_error_message = copy;
+            }
+        }
+        return code;
+    };
     try {
         const std::string command_name(name);
         const bool is_run = command_name == "terminal.run";
@@ -647,7 +681,8 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
         }
         const auto args = nlohmann::json::parse(args_json);
         if (!args.is_object()) {
-            return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                        "arguments must be a JSON object");
         }
         if (is_open) {
             if (!self->ops.open_session) {
@@ -656,20 +691,23 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
             std::string title;
             if (args.contains("title")) {
                 if (!args["title"].is_string()) {
-                    return LIBLIUI_RESULT_INVALID_ARGUMENT;
+                    return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                                "title must be a string");
                 }
                 title = truncate_utf8(args["title"].get<std::string>(), 256);
             }
             bool activate = true;
             if (args.contains("activate")) {
                 if (!args["activate"].is_boolean()) {
-                    return LIBLIUI_RESULT_INVALID_ARGUMENT;
+                    return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                                "activate must be a boolean");
                 }
                 activate = args["activate"].get<bool>();
             }
             const auto opened = self->ops.open_session(title, activate);
             if (!opened.has_value()) {
-                return LIBLIUI_RESULT_INVALID_STATE;
+                return fail(LIBLIUI_RESULT_INVALID_STATE,
+                            "could not open a new terminal PTY session");
             }
             if (activate || self->active_node_id.empty()) {
                 self->active_node_id = *opened;
@@ -698,23 +736,27 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
         };
         if (is_announce) {
             if (!args.contains("message") || !args["message"].is_string()) {
-                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+                return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                            "message must be a string");
             }
             const std::string message = args["message"].get<std::string>();
             if (message.empty() || message.size() > 4096) {
-                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+                return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                            "message must be 1..4096 bytes");
             }
             bool assertive = false;
             if (args.contains("priority")) {
                 if (!args["priority"].is_string()) {
-                    return LIBLIUI_RESULT_INVALID_ARGUMENT;
+                    return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                                "priority must be a string (polite or assertive)");
                 }
                 const std::string priority =
                     args["priority"].get<std::string>();
                 if (priority == "assertive") {
                     assertive = true;
                 } else if (priority != "polite") {
-                    return LIBLIUI_RESULT_INVALID_ARGUMENT;
+                    return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                                "priority must be polite or assertive");
                 }
             }
             const libliui_result announced =
@@ -734,7 +776,8 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
             }
             const auto status_value = self->ops.status(*node);
             if (!status_value.has_value()) {
-                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+                return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                            "unknown terminal node: " + *node);
             }
             const TerminalStatus &status = *status_value;
             const nlohmann::json result = {
@@ -769,19 +812,23 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
         }
         const char *const field = is_run ? "command" : "data";
         if (!args.contains(field) || !args[field].is_string()) {
-            return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                        std::string("missing string field: ") + field);
         }
         const std::string value = args[field].get<std::string>();
         constexpr std::size_t kMaxBytes = 64u * 1024u;
         if (value.size() > kMaxBytes) {
-            return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                        "input exceeds the 64 KiB limit");
         }
         if (is_run && value.find_first_of("\r\n") != std::string::npos) {
-            return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                        "terminal.run takes one line; use terminal.write for newlines");
         }
         const auto node = target_node();
         if (!node.has_value()) {
-            return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                        "node must be a non-empty string of at most 128 bytes");
         }
         if (!self->ops.write_pty) {
             return LIBLIUI_RESULT_UNSUPPORTED;
@@ -790,7 +837,8 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
             std::string line = value;
             line.push_back('\r');
             if (!self->ops.write_pty(*node, line)) {
-                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+                return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                            "target terminal session is unavailable: " + *node);
             }
             // Screen-reader users learn that an agent drove the PTY; polite
             // announcements coalesce in the AT-SPI bridge's fixed window.
@@ -804,13 +852,15 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_command(
                                {"node", *node}});
         }
         if (!self->ops.write_pty(*node, value)) {
-            return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                        "target terminal session is unavailable: " + *node);
         }
         return emit_json_result(
             out_result_json,
             nlohmann::json{{"bytes", value.size()}, {"node", *node}});
     } catch (const std::exception &) {
-        return LIBLIUI_RESULT_INVALID_ARGUMENT;
+        return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                    "invalid JSON arguments for command");
     }
 }
 
@@ -1062,6 +1112,18 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_action(void *userdata,
         args_json == nullptr) {
         return LIBLIUI_RESULT_INVALID_ARGUMENT;
     }
+    if (self->world != nullptr) {
+        (void)libliui_agency_world_set_error_message(self->world, nullptr);
+    }
+    const auto fail = [self](libliui_result code, std::string_view message) {
+        if (self->world != nullptr && code != LIBLIUI_RESULT_OK &&
+            code != LIBLIUI_RESULT_UNSUPPORTED) {
+            const std::string text(message);
+            (void)libliui_agency_world_set_error_message(self->world,
+                                                         text.c_str());
+        }
+        return code;
+    };
     if (std::strcmp(node, kConsentNode) == 0) {
         const bool allow = std::strcmp(action, "allow") == 0;
         const bool deny = std::strcmp(action, "deny") == 0;
@@ -1069,7 +1131,8 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_action(void *userdata,
             return LIBLIUI_RESULT_UNSUPPORTED;
         }
         if (!self->pending_active) {
-            return LIBLIUI_RESULT_INVALID_STATE;
+            return fail(LIBLIUI_RESULT_INVALID_STATE,
+                        "no authorization request is pending");
         }
         if (!self->deferred_decision.has_value()) {
             self->deferred_decision.emplace(allow);
@@ -1096,12 +1159,14 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_action(void *userdata,
     try {
         const auto args = nlohmann::json::parse(args_json);
         if (!args.is_object()) {
-            return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                        "arguments must be a JSON object");
         }
         if (is_select) {
             if (!args.contains("caret") || !args.contains("anchor") ||
                 !args["caret"].is_number() || !args["anchor"].is_number()) {
-                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+                return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                            "caret and anchor must be integer byte offsets");
             }
             const auto anchor_raw = args["anchor"].get<std::int64_t>();
             const auto caret_raw = args["caret"].get<std::int64_t>();
@@ -1114,7 +1179,9 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_action(void *userdata,
                 std::max(anchor_raw, caret_raw));
             if (start > state.value.size() ||
                 end > state.value.size()) {
-                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+                return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                            "caret/anchor exceed the published text size (" +
+                                std::to_string(state.value.size()) + " bytes)");
             }
             if (start == end) {
                 LapSelectionCommand command{};
@@ -1129,7 +1196,8 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_action(void *userdata,
                         0xc0) != 0x80;
             };
             if (!on_boundary(start) || !on_boundary(end)) {
-                return LIBLIUI_RESULT_INVALID_ARGUMENT;
+                return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                            "caret and anchor must be UTF-8 boundaries");
             }
             const std::size_t start_index =
                 codepoint_index_at(state.value, start);
@@ -1161,9 +1229,11 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_action(void *userdata,
                 command.end_col = static_cast<std::uint16_t>(
                     std::min<int>(command.end_col, max_col));
             }
-            return self->ops.select(node, command)
-                       ? LIBLIUI_RESULT_OK
-                       : LIBLIUI_RESULT_INVALID_STATE;
+            if (!self->ops.select(node, command)) {
+                return fail(LIBLIUI_RESULT_INVALID_STATE,
+                            "selection failed (session unavailable)");
+            }
+            return LIBLIUI_RESULT_OK;
         }
         if (args.empty()) {
             // AT-SPI DoAction on the action node carries no arguments.
@@ -1256,33 +1326,53 @@ libliui_result LIBLIUI_CALL Lap::Impl::handle_action(void *userdata,
             command.kind = LapScrollKind::delta;
             command.delta = delta;
         } else {
-            return LIBLIUI_RESULT_INVALID_ARGUMENT;
+            return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                        "scroll expects delta, row, to (top|bottom), or AT-SPI type");
         }
-        return self->ops.scroll(node, command)
-                   ? LIBLIUI_RESULT_OK
-                   : LIBLIUI_RESULT_INVALID_STATE;
+        if (!self->ops.scroll(node, command)) {
+            return fail(LIBLIUI_RESULT_INVALID_STATE,
+                        "scroll failed (session unavailable)");
+        }
+        return LIBLIUI_RESULT_OK;
     } catch (const std::exception &) {
-        return LIBLIUI_RESULT_INVALID_ARGUMENT;
+        return fail(LIBLIUI_RESULT_INVALID_ARGUMENT,
+                    "invalid JSON arguments for action");
     }
 }
 
 Lap::Lap() : impl_(std::make_unique<Impl>()) {}
 
 Lap::~Lap() {
-    if (impl_ != nullptr && impl_->host != nullptr) {
-        libliui_agency_host_destroy(impl_->host);
-        impl_->host = nullptr;
-        impl_->world = nullptr;
+    if (impl_ != nullptr) {
+        impl_->closing = true;
+        if (impl_->host != nullptr) {
+            if (libliui_agency_server *server =
+                    libliui_agency_host_server(impl_->host);
+                server != nullptr) {
+                (void)libliui_agency_server_set_fd_listener(server, nullptr,
+                                                            nullptr);
+            }
+        }
+        impl_->fd_sources.clear();
+        impl_->app_loop = nullptr;
+        if (impl_->host != nullptr) {
+            libliui_agency_host_destroy(impl_->host);
+            impl_->host = nullptr;
+            impl_->world = nullptr;
+        }
     }
 }
 
 bool Lap::start(std::string_view app_version, std::string_view socket_path,
-                libliui::core::Window &window, LapOps ops, bool auto_allow) {
+                libliui::core::Window &window,
+                libliui::core::Application &application, LapOps ops,
+                bool auto_allow) {
     Impl &impl = *impl_;
     if (impl.host != nullptr) {
         return true;
     }
     impl.window = &window;
+    impl.app_loop = &application;
     impl.ops = std::move(ops);
     impl.app_version.assign(app_version);
     impl.socket_path.assign(socket_path);
@@ -1306,6 +1396,9 @@ bool Lap::start(std::string_view app_version, std::string_view socket_path,
     server.max_clients = 8;
     server.flags =
         auto_allow ? 0u : LIBLIUI_AGENCY_SERVER_AUTHORIZE_AT_HELLO;
+    // libliui >= LAP 0.3 server ABI: pending AT_HELLO authorization expires
+    // after 60 s, sends authorization_expired, and releases the client slot.
+    server.pending_auth_timeout_ms = 60000;
 
     libliui_agency_host_desc host_desc{};
     host_desc.struct_size = static_cast<std::uint32_t>(sizeof(host_desc));
@@ -1323,6 +1416,14 @@ bool Lap::start(std::string_view app_version, std::string_view socket_path,
         return false;
     }
     impl.host = host;
+    // Bridge server socket readiness onto the application loop (sd_event) so
+    // LAP 0.3 requests and subscription push notifications are handled
+    // immediately instead of waiting for the next timer tick.
+    if (libliui_agency_server *server = libliui_agency_host_server(host);
+        server != nullptr) {
+        (void)libliui_agency_server_set_fd_listener(server, &Impl::on_fd_watch,
+                                                    &impl);
+    }
     impl.world = libliui_agency_host_world(host);
     if (impl.world == nullptr) {
         impl.error = "the agency host has no world";
@@ -1458,18 +1559,82 @@ bool Lap::atspi_available() const noexcept {
 }
 
 void Lap::tick() {
-    if (impl_ == nullptr || impl_->host == nullptr) {
+    if (impl_ != nullptr) {
+        impl_->tick_impl();
+    }
+}
+
+void Lap::Impl::tick_impl() {
+    if (closing || host == nullptr) {
         return;
     }
-    Impl &impl = *impl_;
-    if (impl.deferred_decision.has_value()) {
-        const bool allow = *impl.deferred_decision;
-        impl.deferred_decision.reset();
-        (void)impl.apply_pending_decision(allow);
+    if (deferred_decision.has_value()) {
+        const bool allow = *deferred_decision;
+        deferred_decision.reset();
+        (void)apply_pending_decision(allow);
     }
-    (void)libliui_agency_host_tick(impl.host);
-    impl.poll_authorizations();
-    impl.refresh_agent_status();
+    (void)libliui_agency_host_tick(host);
+    poll_authorizations();
+    refresh_agent_status();
+}
+
+void LIBLIUI_CALL Lap::Impl::on_fd_watch(void *userdata, int fd, bool active,
+                                         uint32_t events) {
+    auto *self = static_cast<Impl *>(userdata);
+    if (self != nullptr) {
+        self->on_fd_watch_impl(fd, active, events);
+    }
+}
+
+void Lap::Impl::on_fd_watch_impl(int fd, bool active, uint32_t events) {
+    if (app_loop == nullptr || closing) {
+        return;
+    }
+    const auto it = fd_sources.find(fd);
+    if (!active) {
+        if (it != fd_sources.end()) {
+            (void)it->second.cancel();
+            fd_sources.erase(it);
+        }
+        return;
+    }
+    auto flags = static_cast<libliui::core::EventFlag>(events & 3u);
+    if (static_cast<std::uint32_t>(flags) == 0) {
+        flags = libliui::core::EventFlag::read;
+    }
+    if (it != fd_sources.end()) {
+        (void)it->second.cancel();
+        fd_sources.erase(it);
+    }
+    // Note: fd listener callbacks run from inside server_poll (tick). Only
+    // post a task from the fd readiness callback; never re-enter tick inline.
+    auto source = app_loop->watch_fd(fd, flags, [this](libliui::core::EventFlag) {
+        schedule_io_tick();
+    });
+    if (source.has_value()) {
+        fd_sources.insert_or_assign(fd, std::move(*source));
+    }
+}
+
+void Lap::Impl::schedule_io_tick() {
+    if (app_loop == nullptr || closing) {
+        return;
+    }
+    bool expected = false;
+    if (io_poll_posted.compare_exchange_strong(expected, true)) {
+        if (!app_loop->post(&Impl::io_tick_task, this)) {
+            io_poll_posted.store(false);
+        }
+    }
+}
+
+void Lap::Impl::io_tick_task(void *userdata) {
+    auto *self = static_cast<Impl *>(userdata);
+    if (self == nullptr) {
+        return;
+    }
+    self->io_poll_posted.store(false);
+    self->tick_impl();
 }
 
 bool Lap::has_pending_authorization() const noexcept {

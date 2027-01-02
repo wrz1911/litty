@@ -59,14 +59,20 @@ Agent 通过 LAP 直接写 PTY（`terminal.run` / `terminal.write`），不假�
 
 - **窗口** — 自绘 38px 顶栏与标签页、24px 底栏自动显隐、边缘拖拽 resize、双击最大化、12px 圆角、透明与合成器模糊。
 - **终端** — ANSI 16/256 色与真彩色、粗斜体、五种下划线、四种光标、Kitty 键盘协议、鼠标/焦点上报、IME、选区与粘贴、有界回滚。
-- **Agent / 无障碍** — LAP 与 AT-SPI 共用同一份 World；Agent 可操作 PTY、开独立标签、经过审批；Orca 51.2 端到端验证。
+- **Agent / 无障碍** — LAP（`libliui-agency/0.3`）与 AT-SPI 共用同一份 World；Agent 可操作 PTY、开独立标签、经过审批；Orca 51.2 端到端验证。
 - **可靠性** — 长输出、回滚和 LAP 事件日志都内存有界；细节在 [实现细节与验证记录](docs/VERIFICATION.md) 与 [性能基线](docs/PERFORMANCE.md)。
 
 ## 快速开始
 
 Arch Linux 上需要：`libghostty-vt`、`libxkbcommon`、`nlohmann-json`、`ttf-jetbrains-mono-nerd`、`noto-fonts-cjk`，以及 clang / CMake / Ninja。
 
-> litty 使用相邻的 [libliui](https://github.com/wrz1911/libliui) checkout（默认 `../libliui/build-jing-release`，需以 `-DLIBLIUI_BUILD_IMAGE=ON` 构建），或已安装的 libliui CMake 包。
+> litty 使用相邻的 [libliui](https://github.com/wrz1911/libliui) checkout 或已安装的 libliui CMake 包。本地相邻构建默认使用 `../libliui/build-jing-image`（上游 `jing-image` preset，`LIBLIUI_BUILD_IMAGE=ON`；普通 `build-jing-release` 默认关 IMAGE，litty 的 CMake 会拒绝链到 IMAGE=OFF 的树）：
+
+```sh
+# 在 ../libliui 中先构建一次（用于相邻构建树方式）：
+cmake --preset jing-image
+cmake --build --preset jing-image --target libliui_core libliui_unix libliui_agency libliui_agency_host libliui_image
+```
 
 ```sh
 git clone https://github.com/wrz1911/litty.git
